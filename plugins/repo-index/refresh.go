@@ -1,4 +1,4 @@
-// refresh.go holds refresh.
+// refresh.go holds the refresh code.
 
 package main
 

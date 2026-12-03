@@ -1,4 +1,4 @@
-// cache.go holds ttl.
+// cache.go holds the cache code.
 
 package main
 

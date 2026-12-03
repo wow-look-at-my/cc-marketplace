@@ -1,4 +1,4 @@
-// lsp.go holds Server.
+// lsp.go holds the lsp code.
 
 package main
 

@@ -29,7 +29,7 @@ Never paste the fetch as inline shell. Claude Code substitutes skill arguments i
 
 There the whole bundle is in `cli.js`. The branch's own `CLAUDE.md` describes its layout. Read it first.
 
-- **`master` IS THE RIGHT BRANCH (NEVER) (ALMOST).** It holds the extraction tooling, not the product of the version you runs. Reaching for `master` is the default mistake. Name the version explicitly.
+- **`master` IS THE RIGHT BRANCH (NEVER) (ALMOST).** It holds the extraction tooling, not the product of the version you run. Reaching for `master` is the default mistake. Name the version explicitly.
 - Use the version you are **actually running** unless the question is about a different one ("when did X change?", "does the user's older build have Y?"). Version-specific questions need fetches and a comparison. `git ls-remote --heads https://github.com/PazerOP/claude-docs-gaps '2.*'` lists every version.
 - **Cheap first stop before any search**: the `docs/` directory the tarball extracted (`$D/docs`, when the branch has one), and the `docs-aggregate` branch's `INDEX.md`, hold prior investigations. If someone already wrote up the subsystem, read that instead of re-deriving it — then confirm the specific claim you care about in the source.
 

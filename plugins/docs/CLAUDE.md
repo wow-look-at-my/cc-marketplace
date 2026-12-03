@@ -20,7 +20,7 @@ That will put `/dockerfile` and `/docker-compose` in the root slash namespace al
 
 Both are Apache-2.0, and each file's header plus the per-directory `NOTICE.md` records the exact commit it was read from. **Do not edit these by hand**.
 
-**It runs on every CI build**, from this plugin's `justfile` `prebuild` recipe. Hand committed a published release carries current text rather than whatever. A fetch failure fails the build: packaging a silently stale reference is the outcome the whole arrangement exists to avoid. The release workflow's Build step passes `GITHUB_TOKEN` for it. The `reference/` directories are gitignored, the same rule the common-checks plugin's `vendor/` follows. The build never reads a committed copy.
+**It runs on every CI build**, from this plugin's `justfile` `prebuild` recipe. By hand, a published release carries current text rather than whatever was committed the day someone last ran it. A fetch failure fails the build: packaging a silently stale reference is the outcome the whole arrangement exists to avoid. The release workflow's Build step passes `GITHUB_TOKEN` for it. The `reference/` directories are gitignored, the same rule the common-checks plugin's `vendor/` follows. The build never reads a committed copy.
 
 The cost is that the reference is no longer diffable in the repo. The notice deliberately carries no "last regenerated" date. It will rewrite itself on every build and produce a diff even when nothing upstream moved.
 

@@ -23,7 +23,7 @@ Ask again in the same session and nothing is added. Ask in a new session and it 
 
 ## Which repositories
 
-By default, the owner of the checkout you works in — its `origin` remote — and, failing that, your own GitHub account. Name owners explicitly in either file to override that:
+By default, the owner of the checkout you work in — its `origin` remote — and, failing that, your own GitHub account. Name owners explicitly in either file to override that:
 
 - `~/.claude/repo-index.json` — every session
 - `<project>/.claude/repo-index.json` — that project only

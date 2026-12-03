@@ -1,4 +1,4 @@
-// update_marketplace.go holds buildPluginsArray.
+// update_marketplace.go holds the update marketplace code.
 
 package main
 

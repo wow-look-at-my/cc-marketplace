@@ -1,4 +1,4 @@
-// owners.go holds config.
+// owners.go holds the owners code.
 
 package main
 

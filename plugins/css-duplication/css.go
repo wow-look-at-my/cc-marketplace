@@ -1,4 +1,4 @@
-// css.go holds Rule.
+// css.go holds the css code.
 
 package main
 

@@ -1,4 +1,4 @@
-// main.go holds gateEnvVar.
+// main.go holds the main code.
 
 package main
 

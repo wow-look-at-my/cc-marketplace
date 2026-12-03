@@ -1,4 +1,4 @@
-// client.go holds DiscardLogf.
+// client.go holds the client code.
 
 package testkit
 

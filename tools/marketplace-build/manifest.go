@@ -1,4 +1,4 @@
-// manifest.go holds pluginReleaseManifest.
+// manifest.go holds the manifest code.
 
 package main
 

@@ -1,4 +1,4 @@
-// release_plugin.go holds releaseMetadata.
+// release_plugin.go holds the release plugin code.
 
 package main
 

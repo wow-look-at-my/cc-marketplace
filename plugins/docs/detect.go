@@ -1,4 +1,4 @@
-// detect.go holds topic.
+// detect.go holds the detect code.
 
 package main
 

@@ -1,4 +1,4 @@
-// wrappers.go holds StripWrappers.
+// wrappers.go holds the wrappers code.
 
 package shellwalk
 

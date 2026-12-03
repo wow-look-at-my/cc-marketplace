@@ -1,4 +1,4 @@
-// state.go holds statePath.
+// state.go holds the state code.
 
 package main
 

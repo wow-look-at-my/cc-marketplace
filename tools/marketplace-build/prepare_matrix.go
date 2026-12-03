@@ -1,4 +1,4 @@
-// prepare_matrix.go holds isIncludedInMarketplace.
+// prepare_matrix.go holds the prepare matrix code.
 
 package main
 

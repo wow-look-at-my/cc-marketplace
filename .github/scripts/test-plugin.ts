@@ -1,4 +1,4 @@
-// test-plugin.ts holds ROOT.
+// test-plugin.ts holds the test plugin code.
 
 import { execSync } from "child_process";
 import { existsSync, readFileSync, statSync } from "fs";

@@ -1,4 +1,4 @@
-// tasks.go holds taskState.
+// tasks.go holds the tasks code.
 
 package main
 

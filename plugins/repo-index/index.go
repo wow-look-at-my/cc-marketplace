@@ -1,4 +1,4 @@
-// index.go holds Repo.
+// index.go holds the index code.
 
 package main
 

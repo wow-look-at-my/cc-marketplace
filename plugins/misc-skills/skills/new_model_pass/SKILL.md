@@ -18,7 +18,7 @@ Cover everything in scope. Never let partial coverage read as complete.
 
 ## 2. Hunt where context is required
 
-Rank effort toward defects that only show up when you holds several files at once. In rough order of what tends to be left behind:
+Rank effort toward defects that only show up when you hold several files at once. In rough order of what tends to be left behind:
 
 - **Contract mismatches.** A producer and a consumer that disagree about a field, a unit, a nil case, an ordering guarantee, an error value. Each side reads fine alone.
 - **Invariants stated in one place and broken in another.** A comment, a doc, or a validator says X holds. Some other path constructs a value where it does not.

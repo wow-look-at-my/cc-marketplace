@@ -1,4 +1,4 @@
-// globtool.go holds globDescription.
+// globtool.go holds the globtool code.
 
 package main
 

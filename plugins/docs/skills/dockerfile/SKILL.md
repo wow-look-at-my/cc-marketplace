@@ -32,7 +32,7 @@ Second directive worth knowing: `# check=error=true` turns build-check warnings 
 
 The reflex is `RUN curl -O ...tar.gz && tar xzf ... && rm ...tar.gz`. Then, when told to use `ADD`, the follow-up mistake insists "ADD does not unpack tarballs." Both are incorrect. What the reference actually says:
 
-- **Default extracts a local tar archive.** Recognized formats: gzip, bzip2, xz, or uncompressed. It behaves like `tar -x` and unions with whatever is already at the destination.
+- By default, a local tar archive is extracted.** Recognized formats: gzip, bzip2, xz, or uncompressed. It behaves like `tar -x` and unions with whatever is already at the destination.
 - Format is detected **from the file contents, not the filename**. An empty file named `foo.tar.gz` is just copied, with no decompression error.
 - **A remote tar (`<src>` is a URL) is NOT extracted by default.** This is the real asymmetry, and the origin of the confused half-memory. To extract it, pass `--unpack=true` (Dockerfile v1.17+).
 

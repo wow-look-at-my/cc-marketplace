@@ -1,4 +1,4 @@
-// github.go holds apiBase.
+// github.go holds the github code.
 
 package main
 
