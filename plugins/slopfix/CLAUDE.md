@@ -73,12 +73,11 @@ These facts were read out of the shipped bundle, per `/docs:claude-code-source`.
 
 The layer below that IS verified. slopfix's `langserver` tests drive the server over a pipe with a real JSON-RPC client. They cover `initialize`, publish on open and change, the cleared list on close, pull diagnostics, and the `null` shutdown result. Run the interactive check before you trust the registration.
 
-### Auto mode: the shim and SubagentStart
+### Auto mode: SubagentStart
 
-Auto mode refuses a call whose input a hook changed. So in auto mode slopfix never sends `updatedInput`, and parts of this plugin carry out the rewrite instead:
+Auto mode refuses a call whose input a hook changed, so in auto mode slopfix never sends `updatedInput`. `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
 
-- `bin/` is on the Bash PATH. A call that a rewrite can match goes to `slopfix shim`, which runs it as the clean-bash and no-work-loss hooks rewritten it. Every other call runs the real tool with no slopfix process. With no slopfix that knows `shim`, a delete does nothing and fails, and any other call runs the real tool with a warning. `.github/scripts/slopfix-shim.test.ts` covers it.
-- `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
+Never add PATH shims that make a reviewed command do something else. Auto mode's classifier refuses that as a bypass of its review.
 
 ### Files
 
