@@ -3,11 +3,7 @@
   "$id": "marketplace.schema.json",
   "title": "Claude Code Marketplace",
   "type": "object",
-  "required": [
-    "name",
-    "owner",
-    "plugins"
-  ],
+  "required": ["name", "owner", "plugins"],
   "additionalProperties": false,
   "properties": {
     "name": {
@@ -17,9 +13,7 @@
     },
     "owner": {
       "type": "object",
-      "required": [
-        "name"
-      ],
+      "required": ["name"],
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -55,10 +49,7 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": [
-          "name",
-          "source"
-        ],
+        "required": ["name", "source"],
         "additionalProperties": false,
         "properties": {
           "name": {
@@ -74,21 +65,12 @@
               },
               {
                 "type": "object",
-                "required": [
-                  "source"
-                ],
+                "required": ["source"],
                 "additionalProperties": false,
                 "properties": {
                   "source": {
                     "type": "string",
-                    "enum": [
-                      "github",
-                      "git",
-                      "npm",
-                      "url",
-                      "file",
-                      "directory"
-                    ]
+                    "enum": ["github", "git", "npm", "url", "file", "directory"]
                   },
                   "repo": {
                     "type": "string",
@@ -121,9 +103,7 @@
                   },
                   "headers": {
                     "type": "object",
-                    "additionalProperties": {
-                      "type": "string"
-                    },
+                    "additionalProperties": { "type": "string" },
                     "description": "HTTP headers for URL sources"
                   }
                 }
@@ -142,17 +122,9 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
-              "name": {
-                "type": "string"
-              },
-              "email": {
-                "type": "string",
-                "format": "email"
-              },
-              "url": {
-                "type": "string",
-                "format": "uri"
-              }
+              "name": { "type": "string" },
+              "email": { "type": "string", "format": "email" },
+              "url": { "type": "string", "format": "uri" }
             }
           },
           "homepage": {
@@ -171,9 +143,7 @@
           },
           "keywords": {
             "type": "array",
-            "items": {
-              "type": "string"
-            },
+            "items": { "type": "string" },
             "description": "Tags for discovery"
           },
           "category": {
@@ -182,9 +152,7 @@
           },
           "tags": {
             "type": "array",
-            "items": {
-              "type": "string"
-            },
+            "items": { "type": "string" },
             "description": "Tags for searchability"
           },
           "strict": {
@@ -194,79 +162,43 @@
           },
           "commands": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
             ],
             "description": "Custom command paths"
           },
           "agents": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
             ],
             "description": "Custom agent paths"
           },
           "skills": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
             ],
             "description": "Custom skill paths"
           },
           "hooks": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "$ref": "#/$defs/hooksConfig"
-              }
+              { "type": "string" },
+              { "$ref": "#/$defs/hooksConfig" }
             ],
             "description": "Hooks config path or inline config"
           },
           "mcpServers": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "$ref": "#/$defs/mcpServersConfig"
-              }
+              { "type": "string" },
+              { "$ref": "#/$defs/mcpServersConfig" }
             ],
             "description": "MCP config path or inline config"
           },
           "outputStyles": {
             "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
+              { "type": "string" },
+              { "type": "array", "items": { "type": "string" } }
             ],
             "description": "Custom output style paths"
           }
@@ -279,64 +211,34 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "SessionStart": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "PreToolUse": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "PostToolUse": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "Stop": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "PermissionRequest": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "UserPromptSubmit": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "MessageDisplay": {
-          "$ref": "#/$defs/hookEventArray"
-        },
-        "SubagentStart": {
-          "$ref": "#/$defs/hookEventArray"
-        }
+        "SessionStart": { "$ref": "#/$defs/hookEventArray" },
+        "PreToolUse": { "$ref": "#/$defs/hookEventArray" },
+        "PostToolUse": { "$ref": "#/$defs/hookEventArray" },
+        "Stop": { "$ref": "#/$defs/hookEventArray" },
+        "PermissionRequest": { "$ref": "#/$defs/hookEventArray" },
+        "UserPromptSubmit": { "$ref": "#/$defs/hookEventArray" },
+        "MessageDisplay": { "$ref": "#/$defs/hookEventArray" },
+        "SubagentStart": { "$ref": "#/$defs/hookEventArray" }
       }
     },
     "hookEventArray": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": [
-          "hooks"
-        ],
+        "required": ["hooks"],
         "additionalProperties": false,
         "properties": {
-          "matcher": {
-            "type": "string"
-          },
+          "matcher": { "type": "string" },
           "hooks": {
             "type": "array",
             "items": {
               "type": "object",
-              "required": [
-                "type",
-                "command"
-              ],
+              "required": ["type", "command"],
               "additionalProperties": false,
               "properties": {
-                "type": {
-                  "type": "string",
-                  "const": "command"
-                },
-                "command": {
-                  "type": "string"
-                },
-                "timeout": {
-                  "type": "number"
-                }
+                "type": { "type": "string", "const": "command" },
+                "command": { "type": "string" },
+                "timeout": { "type": "number" }
               }
             }
           }
@@ -353,53 +255,20 @@
       "type": "object",
       "oneOf": [
         {
-          "required": [
-            "command"
-          ],
+          "required": ["command"],
           "properties": {
-            "command": {
-              "type": "string"
-            },
-            "args": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "env": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            },
-            "cwd": {
-              "type": "string"
-            }
+            "command": { "type": "string" },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "env": { "type": "object", "additionalProperties": { "type": "string" } },
+            "cwd": { "type": "string" }
           }
         },
         {
-          "required": [
-            "type",
-            "url"
-          ],
+          "required": ["type", "url"],
           "properties": {
-            "type": {
-              "type": "string",
-              "enum": [
-                "http",
-                "sse"
-              ]
-            },
-            "url": {
-              "type": "string",
-              "format": "uri"
-            },
-            "headers": {
-              "type": "object",
-              "additionalProperties": {
-                "type": "string"
-              }
-            }
+            "type": { "type": "string", "enum": ["http", "sse"] },
+            "url": { "type": "string", "format": "uri" },
+            "headers": { "type": "object", "additionalProperties": { "type": "string" } }
           }
         }
       ]

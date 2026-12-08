@@ -5,6 +5,7 @@
 bin/
 tools/*/marketplace-build
 plugins/*/bin/
+!plugins/slopfix/bin/
 plugins/*/run
 plugins/*/crawl4ai-mcp
 plugins/cleanup-bash-cmds/cleanup-bash-cmds
