@@ -77,7 +77,7 @@ The layer below that IS verified. slopfix's `langserver` tests drive the server 
 
 Auto mode refuses a call whose input a hook changed. So in auto mode slopfix never sends `updatedInput`, and parts of this plugin carry out the rewrite instead:
 
-- `bin/rm` is on the Bash PATH. It hands its paths to `recycler trash`, as clean-bash's rm rewrite does, so a typed `rm` runs as written. A flag recycler cannot take falls back to the system rm. With no recycler it deletes nothing and fails. `.github/scripts/slopfix-rm-shim.test.ts` covers it.
+- `bin/` is on the Bash PATH. A call that a rewrite can match goes to `slopfix shim`, which runs it as the clean-bash and no-work-loss hooks rewritten it. Every other call runs the real tool with no slopfix process. With no slopfix that knows `shim`, a delete does nothing and fails, and any other call runs the real tool with a warning. `.github/scripts/slopfix-shim.test.ts` covers it.
 - `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
 
 ### Files

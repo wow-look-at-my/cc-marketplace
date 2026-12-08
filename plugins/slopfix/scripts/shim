@@ -8,30 +8,61 @@ tool=$(basename "$0")
 dir=$(cd "$(dirname "$0")" && pwd)
 launch=$dir/../scripts/launch
 
-if "$launch" slopfix version >/dev/null 2>&1; then
-	SLOPFIX_SHIM_DIR=$dir exec "$launch" slopfix shim "$tool" "$@"
-fi
+# real runs the tool itself, with the shims off PATH.
+real() {
+	local path= p parts
+	IFS=: read -r -a parts <<<"$PATH"
+	for p in "${parts[@]}"; do
+		[[ -n $p && $p != "$dir" ]] && path=${path:+$path:}$p
+	done
+	PATH=$path exec "$tool" "$@"
+}
 
-# slopfix is not reachable. A delete must not run unrewritten: that loses data
-# the rewrite would have kept in the recycle bin.
+# A call no rewrite can match skips slopfix, so a build that runs git or find
+# often pays no extra process. deletes marks a call that loses data unrewritten.
+rewrite=0
 deletes=0
 case $tool in
-rm | truncate) deletes=1 ;;
+rm) rewrite=1 deletes=1 ;;
+truncate)
+	for a in "$@"; do
+		[[ $a == 0 || $a == --size=0 || $a == -s0 ]] && rewrite=1 deletes=1
+	done
+	;;
 find)
 	for a in "$@"; do
-		[[ $a == -delete ]] && deletes=1
+		[[ $a == -delete ]] && rewrite=1 deletes=1
+	done
+	;;
+docker)
+	[[ ${1-} == compose && " $* " == *" restart "* ]] && rewrite=1
+	;;
+git)
+	skip=0
+	for a in "$@"; do
+		if ((skip)); then
+			skip=0
+			continue
+		fi
+		case $a in
+		-C | -c | --git-dir | --work-tree) skip=1 ;;
+		-*) ;;
+		rm) rewrite=1 deletes=1 && break ;;
+		add) rewrite=1 && break ;;
+		*) break ;;
+		esac
 	done
 	;;
 esac
+((rewrite)) || real "$@"
+
+# The probe fails on a slopfix release that predates `shim`.
+if "$launch" slopfix shim true >/dev/null 2>&1; then
+	SLOPFIX_SHIM_DIR=$dir exec "$launch" slopfix shim "$tool" "$@"
+fi
 if ((deletes)); then
-	echo "$tool: slopfix is not reachable, so this $tool did nothing. Here a delete goes to the recycle bin through slopfix." >&2
+	echo "$tool: no slopfix with \`shim\` is reachable, so this $tool did nothing. Here a delete goes to the recycle bin through slopfix." >&2
 	exit 127
 fi
-
-echo "$tool: slopfix is not reachable, so $tool runs without its slopfix rewrite." >&2
-path=
-IFS=: read -r -a parts <<<"$PATH"
-for p in "${parts[@]}"; do
-	[[ -n $p && $p != "$dir" ]] && path=${path:+$path:}$p
-done
-PATH=$path exec "$tool" "$@"
+echo "$tool: no slopfix with \`shim\` is reachable, so $tool runs without its slopfix rewrite." >&2
+real "$@"
