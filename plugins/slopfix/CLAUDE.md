@@ -73,6 +73,13 @@ These facts were read out of the shipped bundle, per `/docs:claude-code-source`.
 
 The layer below that IS verified. slopfix's `langserver` tests drive the server over a pipe with a real JSON-RPC client. They cover `initialize`, publish on open and change, the cleared list on close, pull diagnostics, and the `null` shutdown result. Run the interactive check before you trust the registration.
 
+### Auto mode: the shim and SubagentStart
+
+Auto mode refuses a call whose input a hook changed. So in auto mode slopfix never sends `updatedInput`, and parts of this plugin carry out the rewrite instead:
+
+- `bin/rm` is on the Bash PATH. It hands its paths to `recycler trash`, as clean-bash's rm rewrite does, so a typed `rm` runs as written. A flag recycler cannot take falls back to the system rm. With no recycler it deletes nothing and fails. `.github/scripts/slopfix-rm-shim.test.ts` covers it.
+- `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
+
 ### Files
 
 - **Registration**: `plugins/slopfix/.lsp.json` runs `scripts/launch slopfix lsp`
