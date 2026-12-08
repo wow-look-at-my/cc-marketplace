@@ -36,6 +36,8 @@ Each plugin documents itself in its own directory. Add a new plugin's notes at `
 
 @plugins/no-repeat-reply/CLAUDE.md
 
+@plugins/auto-mode-keep-local/CLAUDE.md
+
 @plugins/slh-workers/CLAUDE.md
 
 The rules that were their own plugins now live in [wow-look-at-my/slopfix](https://github.com/wow-look-at-my/slopfix), and `plugins/slopfix/` is the manifest that reaches them.
