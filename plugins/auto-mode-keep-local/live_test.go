@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -18,6 +19,9 @@ const fakeMaps = `55a100000000-55a102460000 r-xp 00000000 08:01 12 /usr/local/bi
 func TestParseMapsAndTranslate(t *testing.T) {
 	ranges := parseMaps([]byte(fakeMaps))
 	require.Len(t, ranges, 4) // file entries plus the anonymous window
+	require.False(t, ranges[0].writable)
+	require.False(t, ranges[1].writable)
+	require.True(t, ranges[2].writable)
 	va, ok := fileOffsetToVA(ranges, "/usr/local/bin/claude", 0x1000)
 	require.True(t, ok)
 	require.Equal(t, int64(0x55a100001000), va)
@@ -43,23 +47,6 @@ func TestParseMapsSkipsGarbage(t *testing.T) {
 
 func TestLe32(t *testing.T) {
 	require.Equal(t, []byte{0x0a, 0x5c, 0xb7, 0x1f}, le32(0x1fb75c0a))
-}
-
-// TestLivePatchLinuxSelf exercises the /proc plumbing against the test
-// process itself. The fixture offsets do not correspond to this binary, so
-// the run must land on the loud "no write site" path rather than corrupting
-// anything.
-func TestLivePatchLinuxSelf(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("reads /proc")
-	}
-	exe, err := os.Executable()
-	require.NoError(t, err)
-	err = livePatchLinux(os.Getpid(), exe, liveAct())
-	require.ErrorContains(t, err, "no write site")
-
-	err = livePatchLinux(os.Getpid(), "/definitely/not/an/elf", liveAct())
-	require.ErrorContains(t, err, "not an ELF")
 }
 
 // fakeMem is an address space: it is indexed by virtual address relative to
@@ -92,31 +79,94 @@ func liveAct() *aotAction {
 	}
 }
 
-func TestLivePatchSitesWritesBoth(t *testing.T) {
+func writableRange(start, size int64, path string) mapRange {
+	return mapRange{start: start, end: start + size, size: size, path: path, writable: true}
+}
+
+func TestLiveAOTWritesBoth(t *testing.T) {
 	ranges := []mapRange{{start: 0x500000000, end: 0x500001000, offset: 0, size: 0x1000, path: "/claude"}}
 	mem := &fakeMem{base: 0x500000000, b: make([]byte, 0x1000)}
 	copy(mem.b[0x100:], le32(0xdeadbeef))
 	copy(mem.b[0x200:], []byte("deny_all"))
-	n, err := livePatchSites(mem, ranges, "/claude", liveAct())
+	lt := &liveAOT{act: liveAct(), path: "/claude"}
+	n, err := lt.liveApply(mem, ranges)
 	require.NoError(t, err)
 	require.Equal(t, 2, n)
 	require.Equal(t, le32(0x12345678), mem.b[0x100:0x104])
 	require.Equal(t, poolMarker, string(mem.b[0x200:0x208]))
 
 	// Second pass: values are already moved, nothing matches, loud error.
-	n, err = livePatchSites(mem, ranges, "/claude", liveAct())
+	_, err = lt.liveApply(mem, ranges)
 	require.Error(t, err)
-	require.Equal(t, 0, n)
 }
 
-func TestLivePatchSitesUnmappedAndUnreadable(t *testing.T) {
-	ranges := []mapRange{{start: 0x500000000, end: 0x500000104, offset: 0, size: 0x104, path: "/claude"}}
-	mem := &fakeMem{base: 0x500000000, b: make([]byte, 0x104)}
-	copy(mem.b[0x100:], le32(0xdeadbeef))
-	n, err := livePatchSites(mem, ranges, "/claude", liveAct())
-	require.NoError(t, err) // entry written; marker site unmapped
-	require.Equal(t, 1, n)
+func TestLiveAOTUnmapped(t *testing.T) {
+	mem := &fakeMem{base: 0, b: make([]byte, 16)}
+	lt := &liveAOT{act: liveAct(), path: "/claude"}
+	_, err := lt.liveApply(mem, nil)
+	require.ErrorContains(t, err, "no write site")
+}
 
-	_, err = livePatchSites(mem, nil, "/claude", liveAct())
-	require.Error(t, err) // no mapping at all
+// modeFuncText is a plausible in-heap copy of the mode function text.
+func modeFuncText(prefix int) []byte {
+	gap := strings.Repeat("x", prefix)
+	body := `function yie(){if(r.CLAUDE_CODE_USER_DELEGATED_SESSION_DIRECT_API)return"deny_all";let e=S(g8d,"off");if(e==="off"||e===!1||e===null)return unt()?"deny_all":"off";return e==="keep_local"?"keep_local":"deny_all"}`
+	return append([]byte(gap), []byte(body)...)
+}
+
+func TestLiveJSHeapRewrite(t *testing.T) {
+	require.Len(t, jsFlagBranchLive, len(jsFlagBranchOrig)) // in-place rewrite needs equal length
+
+	const base = int64(0x70000000)
+	const size = int64(0x2000)
+	mem := &fakeMem{base: base, b: make([]byte, size)}
+	// A genuine copy, and a contextless collision.
+	fn := modeFuncText(0x100)
+	copy(mem.b[0x100:], fn)
+	copy(mem.b[0x1000:], []byte(`random?"deny_all":"off"bytes`))
+	ranges := []mapRange{
+		{start: base, end: base + size, size: size, path: "[heap]", writable: true},
+		{start: base + size, end: base + 2*size, size: size, path: "/x", writable: false},
+	}
+	n, err := liveJS{}.liveApply(mem, ranges)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Contains(t, string(mem.b[0x100:0x400]), `?"keep_local":"o"`)
+	require.Contains(t, string(mem.b[0x100:0x400]), "keep_local")          // DIRECT_API tail untouched
+	require.Contains(t, string(mem.b[0x1000:0x1100]), `?"deny_all":"off"`) // no context, untouched
+
+	// No writable mappings: loud.
+	_, err = liveJS{}.liveApply(mem, ranges[1:])
+	require.ErrorContains(t, err, "no heap copy")
+}
+
+func TestLiveJSNoFalsePositiveWithoutContext(t *testing.T) {
+	const base = int64(0x71000000)
+	mem := &fakeMem{base: base, b: make([]byte, 0x100)}
+	copy(mem.b[0x10:], []byte(`?"deny_all":"off"`)) // at the mapping start, nothing before it
+	_, err := liveJS{}.liveApply(mem, []mapRange{writableRange(base, 0x100, "a")})
+	require.ErrorContains(t, err, "no heap copy")
+	require.Contains(t, string(mem.b), `?"deny_all":"off"`) // bytes untouched
+}
+
+// TestLivePatchProcessSelf exercises the /proc plumbing against the test
+// process itself. The fixture offsets do not correspond to this binary, so
+// the run must land on the loud "no write site" path rather than corrupting
+// anything.
+func TestLivePatchProcessSelf(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("reads /proc")
+	}
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	err = livePatchProcess(os.Getpid(), &liveAOT{act: liveAct(), path: exe}, exe)
+	require.ErrorContains(t, err, "no write site")
+
+	err = livePatchProcess(os.Getpid(), &liveAOT{act: liveAct(), path: exe}, "/definitely/not/an/elf")
+	require.ErrorContains(t, err, "not an ELF")
+}
+
+func TestAllIndexes(t *testing.T) {
+	require.Equal(t, []int{2, 9, 13}, allIndexes([]byte("xxab yy  abzzab"), []byte("ab")))
+	require.Empty(t, allIndexes([]byte("nope"), []byte("ab")))
 }

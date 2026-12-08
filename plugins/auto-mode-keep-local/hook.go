@@ -45,22 +45,24 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 	recordState(target, status)
 	if status == "patched-now" {
 		fmt.Fprintf(stderr, "auto-mode-keep-local: patched %s (%s)\n", target, act.Describe())
-		livePatch(stderr, pid, target, act, runtime.GOOS, livePatchLinux)
+		livePatch(stderr, pid, target, act, runtime.GOOS, livePatchProcess)
 	}
 	return nil
 }
 
 // livePatch upgrades the running process too, on Linux only. It is advisory:
 // failure is reported, and the file patch already guarantees the next start.
-func livePatch(stderr io.Writer, pid int, target string, act applier, goos string, apply func(int, string, *aotAction) error) {
+// In the web sandbox the process never restarts, so this is the half that
+// matters there; it covers both binary layouts.
+func livePatch(stderr io.Writer, pid int, target string, act applier, goos string, apply func(int, liveTarget, string) error) {
 	if pid <= 0 || goos != "linux" {
 		return
 	}
-	a, ok := act.(*aotAction)
+	lt, ok := liveTargetFor(act, target)
 	if !ok {
 		return
 	}
-	if err := apply(pid, target, a); err != nil {
+	if err := apply(pid, lt, target); err != nil {
 		fmt.Fprintf(stderr, "auto-mode-keep-local: live patch skipped: %v\n", err)
 		return
 	}

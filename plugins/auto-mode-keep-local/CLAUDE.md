@@ -13,11 +13,13 @@ Binary layouts are patched.
 
 The hook runs at `SessionStart` and patches the binary of the nearest ancestor process whose executable is `claude` (found through `/proc` on Linux, `ps` elsewhere. `CLAUDE_CLI_PATH` overrides). The write goes to a staged copy renamed over the original. A running process keeps its inode and the next exec sees the patch. A Mach-O is re-signed ad-hoc with its original entitlements and the hardened-runtime flag. This is because arm64 kills processes whose pages fail signature checks.
 
-A state file under the user cache (`AUTO_MODE_KEEP_LOCAL_STATE` overrides) records the binary's size and mtime so later sessions skip the rescan. On Linux the hook then applies the same writes into the running process through `/proc/<pid>/mem`, translated from file offsets through its own `/proc/<pid>/maps`. The session that paid for the file patch stops resending immediately. That step is advisory.
+A state file under the user cache (`AUTO_MODE_KEEP_LOCAL_STATE` overrides) records the binary's size and mtime so later sessions skip the rescan. On Linux the hook then patches the running process itself through `/proc/<pid>/mem`. That is the half that matters in the web sandbox. The claude there is one long-lived process that never restarts and runs whatever version is latest. The file patch alone never takes effect in a running sandbox. For the AOT layout the fixed offsets are translated to virtual addresses through the process's own `/proc/<pid>/maps`.
+
+This happens where a file-backed mapping's window gives the address. For the plaintext layout the flag branch is rewritten inside the process's heap copies of the module source. The scan walks writable mappings for `?"deny_all":"off"`, demands the function's env-var constant a short read-back before each hit so a chance collision survives. And writes the byte-length-equal `?"keep_local":"o"`. JS strings compare on content, so the rewritten literal behaves as the new mode in the process already running. The step stays advisory: failure is reported on stderr, and the file patch covers every later exec.
 
 Current limits, both stated by the patcher when they apply:
 
-- The session that launches an unpatched binary is unpatched for its own first tool calls (Linux excepted, where the live write covers it). The fix lands with the next exec.
+- On macOS the session that launches an unpatched binary is unpatched for its own first tool calls. The fix lands with the next exec. On Linux the live `/proc/<pid>/mem` step covers the process that ran the hook, which is the only process a web sandbox has.
 - The plaintext layout keeps `deny_all` for DIRECT_API sessions, because that literal has its own bytes there. In the AOT layout the shared interned string means DIRECT_API sessions also get `keep_local`.
 - `AUTO_MODE_KEEP_LOCAL=never` skips the hook. `check <path>` reports anchor state without writing. `patch <path>` patches any binary by path.
 

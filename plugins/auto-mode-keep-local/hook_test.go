@@ -123,22 +123,43 @@ func TestStateCorruptFileIgnored(t *testing.T) {
 }
 
 func TestLivePatchBranches(t *testing.T) {
-	act := &aotAction{}
 	var out strings.Builder
-	called := 0
-	apply := func(int, string, *aotAction) error { called++; return nil }
+	var seen []liveTarget
+	apply := func(_ int, lt liveTarget, _ string) error {
+		seen = append(seen, lt)
+		return nil
+	}
 
-	livePatch(&out, 0, "/x", act, "linux", apply)          // no pid
-	livePatch(&out, 12, "/x", act, "darwin", apply)        // no /proc
-	livePatch(&out, 12, "/x", &jsAction{}, "linux", apply) // not the AOT action
-	require.Zero(t, called)
+	livePatch(&out, 0, "/x", &aotAction{}, "linux", apply)         // no pid
+	livePatch(&out, 12, "/x", &aotAction{}, "darwin", apply)       // no /proc
+	livePatch(&out, 12, "/x", struct{ applier }{}, "linux", apply) // no live counterpart
+	require.Empty(t, seen)
 	require.Empty(t, out.String())
 
-	livePatch(&out, 12, "/x", act, "linux", apply)
-	require.Equal(t, 1, called)
+	livePatch(&out, 12, "/x", &aotAction{}, "linux", apply)
+	livePatch(&out, 12, "/y", &jsAction{}, "linux", apply)
+	require.Len(t, seen, 2)
+	_, isAOT := seen[0].(*liveAOT)
+	_, isJS := seen[1].(liveJS)
+	require.True(t, isAOT)
+	require.True(t, isJS)
 	require.Contains(t, out.String(), "live-patched")
 
 	out.Reset()
-	livePatch(&out, 12, "/x", act, "linux", func(int, string, *aotAction) error { return errors.New("nope") })
+	livePatch(&out, 12, "/x", &aotAction{}, "linux", func(int, liveTarget, string) error { return errors.New("nope") })
 	require.Contains(t, out.String(), "live patch skipped: nope")
+}
+
+func TestLiveTargetFor(t *testing.T) {
+	lt, ok := liveTargetFor(&aotAction{}, "/x")
+	require.True(t, ok)
+	a, isAOT := lt.(*liveAOT)
+	require.True(t, isAOT)
+	require.Equal(t, "/x", a.path)
+	lt, ok = liveTargetFor(&jsAction{}, "/x")
+	require.True(t, ok)
+	_, isJS := lt.(liveJS)
+	require.True(t, isJS)
+	_, ok = liveTargetFor(struct{ applier }{}, "/x")
+	require.False(t, ok)
 }

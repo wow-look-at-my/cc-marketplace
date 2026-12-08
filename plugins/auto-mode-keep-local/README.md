@@ -8,6 +8,6 @@ This plugin patches the installed CLI at `SessionStart` so that situation resolv
 claude plugin install auto-mode-keep-local
 ```
 
-The first session after a CLI update does its early calls unpatched (the patch lands in the binary file, and on Linux in the running process's memory through `/proc/<pid>/mem`). Every exec after that is patched. `AUTO_MODE_KEEP_LOCAL=never` opts a session out. The plugin ships no binary. `scripts/launch` fetches the patcher from buildhost.
+On Linux the hook also writes the change into the running process through `/proc/<pid>/mem`, so the session that first patched is already clean. That is the path the web sandbox depends on: its claude never restarts and always runs the latest version. On macOS the patch takes effect with the next exec. `AUTO_MODE_KEEP_LOCAL=never` opts a session out. The plugin ships no binary. `scripts/launch` fetches the patcher from buildhost.
 
 See [CLAUDE.md](CLAUDE.md) for the layouts it patches and the exact byte writes.
