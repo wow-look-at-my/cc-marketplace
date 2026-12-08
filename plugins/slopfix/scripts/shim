@@ -36,8 +36,7 @@ find)
 	;;
 docker)
 	[[ ${1-} == compose && " $* " == *" restart "* ]] && rewrite=1
-	;;
-git)
+	;;git)
 	skip=0
 	for a in "$@"; do
 		if ((skip)); then
