@@ -1,0 +1,35 @@
+{
+  "name": "auto-mode-keep-local",
+  "version": "2042",
+  "tag": "auto-mode-keep-local#2042",
+  "pluginJson": {
+    "author": {
+      "name": "mhaynie"
+    },
+    "description": "Patches the running Claude Code binary at session start so auto mode lets a hook-rewritten tool call run with the verdict the server already gave, instead of denying it and paying for a second classifier review",
+    "hooks": {
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "${CLAUDE_PLUGIN_ROOT}/scripts/launch cc-marketplace/auto-mode-keep-local hook",
+              "type": "command"
+            }
+          ]
+        }
+      ]
+    },
+    "keywords": [
+      "auto mode",
+      "hook",
+      "rewrite",
+      "updatedinput",
+      "sessionstart",
+      "tokens",
+      "classifier",
+      "patch"
+    ],
+    "name": "auto-mode-keep-local",
+    "version": "2042"
+  }
+}
