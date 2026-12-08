@@ -16,23 +16,15 @@ import (
 // The web sandbox never restarts claude, so the file patch alone never takes
 // effect there.
 
-// liveAOT rewrites both fixed sites of an AOT patch.
+// liveAOT rewrites every site of an AOT patch in the running process.
 type liveAOT struct {
 	act  *aotAction
 	path string
 }
 
 func (l *liveAOT) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
-	sites := []struct {
-		fileOff int64
-		want    []byte
-		give    []byte
-	}{
-		{l.act.e8EntryFileOff, le32(l.act.e8EntryWant), le32(l.act.e8EntryNew)},
-		{l.act.markerFileOff, []byte("deny_all"), []byte(poolMarker)},
-	}
 	writes := 0
-	for _, s := range sites {
+	for _, s := range l.act.sites {
 		va, ok := fileOffsetToVA(ranges, l.path, s.fileOff)
 		if !ok {
 			continue
