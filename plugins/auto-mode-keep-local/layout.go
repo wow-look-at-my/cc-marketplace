@@ -70,56 +70,56 @@ func inspect(path string) (string, applier, error) {
 
 // patchFile rewrites the CLI binary at path atomically. A staged copy is
 // patched, re-signed when it is a Mach-O, then renamed over the original so a
-// running process keeps the inode. The next exec sees the patch. It reports
-// "patched-now", "already-patched", or "skipped-copy" for a non-writable
-// target outside the running versions directory.
-func patchFile(path string) (string, string, error) {
+// running process keeps the inode. The next exec sees the patch. The resolved
+// applier comes back for the live-memory follow-up; it is nil when the binary
+// was already patched.
+func patchFile(path string) (string, applier, error) {
 	status, act, err := inspect(path)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	if status == "patched" {
-		return "already-patched", "", nil
+		return "already-patched", nil, nil
 	}
 	orig, err := os.Stat(path)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	stage := path + ".akl-stage"
 	src, err := os.Open(path)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	dst, err := os.OpenFile(stage, os.O_CREATE|os.O_TRUNC|os.O_RDWR, orig.Mode().Perm())
 	if err != nil {
 		src.Close()
-		return "", "", err
+		return "", nil, err
 	}
 	if _, err := dst.ReadFrom(src); err != nil {
 		src.Close()
 		dst.Close()
 		os.Remove(stage)
-		return "", "", err
+		return "", nil, err
 	}
 	src.Close()
 	if err := act.apply(dst); err != nil {
 		dst.Close()
 		os.Remove(stage)
-		return "", "", err
+		return "", nil, err
 	}
 	if err := dst.Close(); err != nil {
 		os.Remove(stage)
-		return "", "", err
+		return "", nil, err
 	}
 	if err := resignIfNeeded(stage); err != nil {
 		os.Remove(stage)
-		return "", "", err
+		return "", nil, err
 	}
 	if err := os.Rename(stage, path); err != nil {
 		os.Remove(stage)
-		return "", "", err
+		return "", nil, err
 	}
-	return "patched-now", act.Describe(), nil
+	return "patched-now", act, nil
 }
 
 // resignIfNeeded re-signs a patched Mach-O ad-hoc, keeping the original

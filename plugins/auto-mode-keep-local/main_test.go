@@ -58,14 +58,14 @@ func TestInspectTooSmall(t *testing.T) {
 func TestPatchFileAlreadyPatchedBranch(t *testing.T) {
 	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
 	path := writeTmp(t, file)
-	status, desc, err := patchFile(path)
+	status, act, err := patchFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "patched-now", status)
-	require.True(t, strings.Contains(desc, "e8 entry"))
-	status, desc, err = patchFile(path)
+	require.Contains(t, act.Describe(), "e8 entry")
+	status, act, err = patchFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "already-patched", status)
-	require.Empty(t, desc)
+	require.Nil(t, act)
 }
 
 func TestPatchFileNoAnchorsLoud(t *testing.T) {
@@ -123,22 +123,23 @@ func TestWalkPSBranches(t *testing.T) {
 			return []byte(line), nil
 		}
 	}
-	path, ok := walkPS(100, lookup(map[int]string{
+	path, pid, ok := findRunningCLI_ps(100, lookup(map[int]string{
 		100: "99 /bin/bash",
 		99:  "1 /opt/claude/versions/2.1.339",
 	}))
 	require.True(t, ok)
 	require.Equal(t, "/opt/claude/versions/2.1.339", path)
+	require.Equal(t, 99, pid)
 
-	_, ok = walkPS(100, lookup(nil))
+	_, _, ok = findRunningCLI_ps(100, lookup(nil))
 	require.False(t, ok)
 
-	_, ok = walkPS(100, lookup(map[int]string{100: "garbage"}))
+	_, _, ok = findRunningCLI_ps(100, lookup(map[int]string{100: "garbage"}))
 	require.False(t, ok)
 
-	_, ok = walkPS(100, lookup(map[int]string{100: "100 /bin/bash"}))
+	_, _, ok = findRunningCLI_ps(100, lookup(map[int]string{100: "100 /bin/bash"}))
 	require.False(t, ok)
 
-	_, ok = walkPS(100, lookup(map[int]string{100: "x /bin/bash"}))
+	_, _, ok = findRunningCLI_ps(100, lookup(map[int]string{100: "x /bin/bash"}))
 	require.False(t, ok)
 }

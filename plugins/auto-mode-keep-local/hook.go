@@ -29,7 +29,7 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 	if p.HookEventName != "" && p.HookEventName != "SessionStart" {
 		return nil
 	}
-	target, ok := findRunningCLI()
+	target, pid, ok := findRunningCLI()
 	if !ok {
 		fmt.Fprintln(stderr, "auto-mode-keep-local: no running claude found in the parent chain; nothing patched")
 		return nil
@@ -37,24 +37,46 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 	if cachedPatched(target) {
 		return nil
 	}
-	status, desc, err := patchFile(target)
+	status, act, err := patchFile(target)
 	if err != nil {
 		recordState(target, "error: "+err.Error())
 		return fmt.Errorf("%s: %w", target, err)
 	}
 	recordState(target, status)
 	if status == "patched-now" {
-		fmt.Fprintf(stderr, "auto-mode-keep-local: patched %s (%s)\n", target, desc)
+		fmt.Fprintf(stderr, "auto-mode-keep-local: patched %s (%s)\n", target, act.Describe())
+		livePatch(stderr, pid, target, act, runtime.GOOS, livePatchLinux)
 	}
 	return nil
 }
 
+// livePatch upgrades the running process too, on Linux only. It is advisory:
+// failure is reported, and the file patch already guarantees the next start.
+func livePatch(stderr io.Writer, pid int, target string, act applier, goos string, apply func(int, string, *aotAction) error) {
+	if pid <= 0 || goos != "linux" {
+		return
+	}
+	a, ok := act.(*aotAction)
+	if !ok {
+		return
+	}
+	if err := apply(pid, target, a); err != nil {
+		fmt.Fprintf(stderr, "auto-mode-keep-local: live patch skipped: %v\n", err)
+		return
+	}
+	fmt.Fprintf(stderr, "auto-mode-keep-local: live-patched the running claude at pid %d\n", pid)
+}
+
 func runPatch(stdout io.Writer, path string) error {
-	status, desc, err := patchFile(path)
+	status, act, err := patchFile(path)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%s: %s %s\n", path, status, desc)
+	if act != nil {
+		fmt.Fprintf(stdout, "%s: %s %s\n", path, status, act.Describe())
+		return nil
+	}
+	fmt.Fprintf(stdout, "%s: %s\n", path, status)
 	return nil
 }
 
@@ -71,15 +93,15 @@ func runCheck(stdout io.Writer, path string) error {
 }
 
 // findRunningCLI walks the parent process chain and returns the executable
-// path of the nearest ancestor that is the claude CLI.
-func findRunningCLI() (string, bool) {
+// path and pid of the nearest ancestor that is the claude CLI.
+func findRunningCLI() (string, int, bool) {
 	if env := os.Getenv("CLAUDE_CLI_PATH"); env != "" {
-		return env, true
+		return env, 0, true
 	}
 	if runtime.GOOS == "linux" {
 		return findRunningCLI_linux()
 	}
-	return findRunningCLI_ps()
+	return findRunningCLI_ps(os.Getpid(), psLookup)
 }
 
 func isClaudeExe(path string) bool {
@@ -87,27 +109,27 @@ func isClaudeExe(path string) bool {
 	return base == "claude" || strings.Contains(path, "/claude/versions/")
 }
 
-func findRunningCLI_linux() (string, bool) {
+func findRunningCLI_linux() (string, int, bool) {
 	return walkLinux(os.Getpid(),
 		func(pid int) (string, error) { return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid)) },
 		func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)) },
 	)
 }
 
-func walkLinux(start int, readLink func(int) (string, error), readStatus func(int) ([]byte, error)) (string, bool) {
+func walkLinux(start int, readLink func(int) (string, error), readStatus func(int) ([]byte, error)) (string, int, bool) {
 	pid := start
 	for depth := 0; depth < 20 && pid > 1; depth++ {
 		exe, err := readLink(pid)
 		if err == nil && isClaudeExe(exe) {
-			return exe, true
+			return exe, pid, true
 		}
 		next, err := ppidFromStatus(readStatus, pid)
 		if err != nil || next == pid {
-			return "", false
+			return "", 0, false
 		}
 		pid = next
 	}
-	return "", false
+	return "", 0, false
 }
 
 func ppidFromStatus(readStatus func(int) ([]byte, error), pid int) (int, error) {
@@ -124,37 +146,33 @@ func ppidFromStatus(readStatus func(int) ([]byte, error), pid int) (int, error) 
 	return 0, fmt.Errorf("no PPid in /proc/%d/status", pid)
 }
 
-func findRunningCLI_ps() (string, bool) {
-	return walkPS(os.Getpid(), psLookup)
-}
-
 var psLookup = func(pid int) ([]byte, error) {
 	return exec.Command("ps", "-o", "ppid=,comm=", "-n", strconv.Itoa(pid)).Output()
 }
 
-func walkPS(start int, lookup func(int) ([]byte, error)) (string, bool) {
+func findRunningCLI_ps(start int, lookup func(int) ([]byte, error)) (string, int, bool) {
 	pid := start
 	for depth := 0; depth < 20 && pid > 1; depth++ {
 		out, err := lookup(pid)
 		if err != nil {
-			return "", false
+			return "", 0, false
 		}
 		line := strings.TrimSpace(string(out))
 		parts := strings.SplitN(line, " ", 2)
 		if len(parts) != 2 {
-			return "", false
+			return "", 0, false
 		}
 		comm := strings.TrimSpace(parts[1])
 		if isClaudeExe(comm) {
-			return comm, true
+			return comm, pid, true
 		}
 		next, err := strconv.Atoi(strings.TrimSpace(parts[0]))
 		if err != nil || next == pid {
-			return "", false
+			return "", 0, false
 		}
 		pid = next
 	}
-	return "", false
+	return "", 0, false
 }
 
 type stateEntry struct {

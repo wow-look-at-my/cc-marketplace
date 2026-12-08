@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -51,10 +52,10 @@ func TestWalkParentChainFindsNothingHere(t *testing.T) {
 	// The test binary's ancestors are the Go toolchain, not claude, on either
 	// platform. Walking must terminate cleanly rather than error.
 	if runtime.GOOS == "linux" {
-		_, ok := findRunningCLI_linux()
+		_, _, ok := findRunningCLI_linux()
 		require.False(t, ok)
 	}
-	_, ok := findRunningCLI_ps()
+	_, _, ok := findRunningCLI_ps(os.Getpid(), psLookup)
 	require.False(t, ok)
 }
 
@@ -73,28 +74,28 @@ func TestWalkLinuxBranches(t *testing.T) {
 		}
 		return nil, os.ErrNotExist
 	}
-	path, ok := walkLinux(100, readLink, readStatus)
+	path, pid, ok := walkLinux(100, readLink, readStatus)
 	require.True(t, ok)
 	require.Equal(t, "/x/claude/versions/1", path)
+	require.Equal(t, 99, pid)
 
 	// readStatus failure aborts.
-	path, ok = walkLinux(12345, func(int) (string, error) { return "", os.ErrNotExist }, readStatus)
+	_, _, ok = walkLinux(12345, func(int) (string, error) { return "", os.ErrNotExist }, readStatus)
 	require.False(t, ok)
-	require.Empty(t, path)
 
 	// A status with no PPid line aborts.
 	badStatus := func(int) ([]byte, error) { return []byte("Name: x\n"), nil }
-	_, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, badStatus)
+	_, _, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, badStatus)
 	require.False(t, ok)
 
 	// A status whose PPid equals the pid (self-parent) aborts.
 	self := func(int) ([]byte, error) { return []byte("PPid:\t7\n"), nil }
-	_, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, self)
+	_, _, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, self)
 	require.False(t, ok)
 
 	// Malformed PPid value aborts.
 	junk := func(int) ([]byte, error) { return []byte("PPid:\tzz\n"), nil }
-	_, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, junk)
+	_, _, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, junk)
 	require.False(t, ok)
 }
 
@@ -104,4 +105,25 @@ func TestStateCorruptFileIgnored(t *testing.T) {
 	require.NoError(t, os.WriteFile(state, []byte("not json"), 0o644))
 	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", state)
 	require.False(t, cachedPatched(state))
+}
+
+func TestLivePatchBranches(t *testing.T) {
+	act := &aotAction{}
+	var out strings.Builder
+	called := 0
+	apply := func(int, string, *aotAction) error { called++; return nil }
+
+	livePatch(&out, 0, "/x", act, "linux", apply)          // no pid
+	livePatch(&out, 12, "/x", act, "darwin", apply)        // no /proc
+	livePatch(&out, 12, "/x", &jsAction{}, "linux", apply) // not the AOT action
+	require.Zero(t, called)
+	require.Empty(t, out.String())
+
+	livePatch(&out, 12, "/x", act, "linux", apply)
+	require.Equal(t, 1, called)
+	require.Contains(t, out.String(), "live-patched")
+
+	out.Reset()
+	livePatch(&out, 12, "/x", act, "linux", func(int, string, *aotAction) error { return errors.New("nope") })
+	require.Contains(t, out.String(), "live patch skipped: nope")
 }
