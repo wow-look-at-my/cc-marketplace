@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Runs a command through `slopfix shim`, which applies the clean-bash and
+# no-work-loss rewrites that auto mode keeps a hook from making. Each file in
+# bin/ is a link here, named for the tool it stands in for.
+set -uo pipefail
+
+tool=$(basename "$0")
+dir=$(cd "$(dirname "$0")" && pwd)
+launch=$dir/../scripts/launch
+
+# real runs the tool itself, with the shims off PATH.
+real() {
+	local path= p parts
+	IFS=: read -r -a parts <<<"$PATH"
+	for p in "${parts[@]}"; do
+		[[ -n $p && $p != "$dir" ]] && path=${path:+$path:}$p
+	done
+	PATH=$path exec "$tool" "$@"
+}
+
+# A call no rewrite can match skips slopfix, so a build that runs git or find
+# often pays no extra process. deletes marks a call that loses data unrewritten.
+rewrite=0
+deletes=0
+case $tool in
+rm) rewrite=1 deletes=1 ;;
+truncate)
+	for a in "$@"; do
+		[[ $a == 0 || $a == --size=0 || $a == -s0 ]] && rewrite=1 deletes=1
+	done
+	;;
+find)
+	for a in "$@"; do
+		[[ $a == -delete ]] && rewrite=1 deletes=1
+	done
+	;;
+docker)
+	[[ ${1-} == compose && " $* " == *" restart "* ]] && rewrite=1
+	;;
+git)
+	skip=0
+	for a in "$@"; do
+		if ((skip)); then
+			skip=0
+			continue
+		fi
+		case $a in
+		-C | -c | --git-dir | --work-tree) skip=1 ;;
+		-*) ;;
+		rm) rewrite=1 deletes=1 && break ;;
+		add) rewrite=1 && break ;;
+		*) break ;;
+		esac
+	done
+	;;
+esac
+((rewrite)) || real "$@"
+
+# The probe fails on a slopfix release that predates `shim`.
+if "$launch" slopfix shim true >/dev/null 2>&1; then
+	SLOPFIX_SHIM_DIR=$dir exec "$launch" slopfix shim "$tool" "$@"
+fi
+if ((deletes)); then
+	echo "$tool: no slopfix with \`shim\` is reachable, so this $tool did nothing. Here a delete goes to the recycle bin through slopfix." >&2
+	exit 127
+fi
+echo "$tool: no slopfix with \`shim\` is reachable, so $tool runs without its slopfix rewrite." >&2
+real "$@"
