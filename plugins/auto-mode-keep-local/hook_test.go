@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -97,6 +98,20 @@ func TestWalkLinuxBranches(t *testing.T) {
 	junk := func(int) ([]byte, error) { return []byte("PPid:\tzz\n"), nil }
 	_, _, ok = walkLinux(7, func(int) (string, error) { return "", os.ErrNotExist }, junk)
 	require.False(t, ok)
+}
+
+func TestRunHookTargetWithoutAnchorsLoud(t *testing.T) {
+	file := bytes.Repeat([]byte("q"), 16<<20)
+	path := writeTmp(t, file)
+	t.Setenv("AUTO_MODE_KEEP_LOCAL", "")
+	t.Setenv("CLAUDE_CLI_PATH", path)
+	state := filepath.Join(t.TempDir(), "state.json")
+	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", state)
+	err := runHook(strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard)
+	require.ErrorContains(t, err, "layout changed")
+	b, rerr := os.ReadFile(state)
+	require.NoError(t, rerr)
+	require.Contains(t, string(b), "error:")
 }
 
 func TestStateCorruptFileIgnored(t *testing.T) {
