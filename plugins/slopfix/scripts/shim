@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Runs a command through `slopfix shim`, which applies the clean-bash and
+# no-work-loss rewrites that auto mode keeps a hook from making. Each file in
+# bin/ is a link here, named for the tool it stands in for.
+set -uo pipefail
+
+tool=$(basename "$0")
+dir=$(cd "$(dirname "$0")" && pwd)
+launch=$dir/../scripts/launch
+
+if "$launch" slopfix version >/dev/null 2>&1; then
+	SLOPFIX_SHIM_DIR=$dir exec "$launch" slopfix shim "$tool" "$@"
+fi
+
+# slopfix is not reachable. A delete must not run unrewritten: that loses data
+# the rewrite would have kept in the recycle bin.
+deletes=0
+case $tool in
+rm | truncate) deletes=1 ;;
+find)
+	for a in "$@"; do
+		[[ $a == -delete ]] && deletes=1
+	done
+	;;
+esac
+if ((deletes)); then
+	echo "$tool: slopfix is not reachable, so this $tool did nothing. Here a delete goes to the recycle bin through slopfix." >&2
+	exit 127
+fi
+
+echo "$tool: slopfix is not reachable, so $tool runs without its slopfix rewrite." >&2
+path=
+IFS=: read -r -a parts <<<"$PATH"
+for p in "${parts[@]}"; do
+	[[ -n $p && $p != "$dir" ]] && path=${path:+$path:}$p
+done
+PATH=$path exec "$tool" "$@"
