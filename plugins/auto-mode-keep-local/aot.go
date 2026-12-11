@@ -26,6 +26,13 @@ const (
 // poolMarker replaces the orphaned pooled bytes of "deny_all" after patching.
 const poolMarker = "deny_al1"
 
+// The literals the patch trades between. The file patch and the live patch
+// share them, so both halves cannot drift apart.
+const (
+	denyAllLiteral   = "deny_all"
+	keepLocalLiteral = "keep_local"
+)
+
 type aotLayout struct {
 	blobOff        int64
 	strOff, strLen uint32
