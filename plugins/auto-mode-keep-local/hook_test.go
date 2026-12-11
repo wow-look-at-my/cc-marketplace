@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -119,47 +120,150 @@ func TestStateCorruptFileIgnored(t *testing.T) {
 	state := filepath.Join(dir, "state.json")
 	require.NoError(t, os.WriteFile(state, []byte("not json"), 0o644))
 	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", state)
-	require.False(t, cachedPatched(state))
+	_, ok := cachedEntry(state)
+	require.False(t, ok)
 }
 
 func TestLivePatchBranches(t *testing.T) {
 	var out strings.Builder
-	var seen []liveTarget
-	apply := func(_ int, lt liveTarget, _ string) error {
-		seen = append(seen, lt)
-		return nil
-	}
-
-	livePatch(&out, 0, "/x", &aotAction{}, "linux", apply)         // no pid
-	livePatch(&out, 12, "/x", &aotAction{}, "darwin", apply)       // no /proc
-	livePatch(&out, 12, "/x", struct{ applier }{}, "linux", apply) // no live counterpart
-	require.Empty(t, seen)
-	require.Empty(t, out.String())
-
-	livePatch(&out, 12, "/x", &aotAction{}, "linux", apply)
-	livePatch(&out, 12, "/y", &jsAction{}, "linux", apply)
-	require.Len(t, seen, 2)
-	_, isAOT := seen[0].(*liveAOT)
-	_, isJS := seen[1].(liveJS)
-	require.True(t, isAOT)
-	require.True(t, isJS)
+	require.True(t, livePatch(&out, 12, "/x", liveJS{}, func(int, liveTarget, string) error { return nil }))
 	require.Contains(t, out.String(), "live-patched")
 
 	out.Reset()
-	livePatch(&out, 12, "/x", &aotAction{}, "linux", func(int, liveTarget, string) error { return errors.New("nope") })
+	require.True(t, livePatch(&out, 12, "/x", liveJS{}, func(int, liveTarget, string) error { return errAlreadyLive }))
+	require.Contains(t, out.String(), "already carries the patch")
+
+	out.Reset()
+	require.False(t, livePatch(&out, 12, "/x", liveJS{}, func(int, liveTarget, string) error { return errors.New("nope") }))
 	require.Contains(t, out.String(), "live patch skipped: nope")
 }
 
 func TestLiveTargetFor(t *testing.T) {
-	lt, ok := liveTargetFor(&aotAction{}, "/x")
+	lt, ok := liveTargetFor("/x", &aotAction{})
 	require.True(t, ok)
 	a, isAOT := lt.(*liveAOT)
 	require.True(t, isAOT)
 	require.Equal(t, "/x", a.path)
-	lt, ok = liveTargetFor(&jsAction{}, "/x")
+	lt, ok = liveTargetFor("/x", &jsAction{})
 	require.True(t, ok)
 	_, isJS := lt.(liveJS)
 	require.True(t, isJS)
-	_, ok = liveTargetFor(struct{ applier }{}, "/x")
+	_, ok = liveTargetFor("/x", struct{ applier }{})
 	require.False(t, ok)
+	// A missing file cannot be rebuilt.
+	_, ok = liveTargetFor(filepath.Join(t.TempDir(), "missing"), nil)
+	require.False(t, ok)
+}
+
+// TestPatchSessionGatesLive covers when the live step is skipped: a non-Linux
+// host has no /proc, and the CLAUDE_CLI_PATH override names no process.
+func TestPatchSessionGatesLive(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	path := writeTmp(t, file)
+	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", filepath.Join(t.TempDir(), "state.json"))
+
+	var calls int
+	liveApply := func(int, liveTarget, string) error { calls++; return nil }
+
+	var out strings.Builder
+	require.NoError(t, patchSession(&out, path, 12, "darwin", liveApply))
+	require.Zero(t, calls)
+	require.Contains(t, out.String(), "patched "+path)
+
+	out.Reset()
+	require.NoError(t, patchSession(&out, path, 0, "linux", liveApply))
+	require.Zero(t, calls)
+}
+
+// TestPatchSessionReadonlyTarget is the web sandbox case: the binary's
+// filesystem is read-only, so the staged file write fails. However, the live
+// step still runs and its success makes the session a success.
+func TestPatchSessionReadonlyTarget(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	path := writeTmp(t, file)
+	dir := filepath.Dir(path)
+	require.NoError(t, os.Chmod(dir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	state := filepath.Join(t.TempDir(), "state.json")
+	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", state)
+
+	var seen []liveTarget
+	liveApply := func(_ int, lt liveTarget, _ string) error {
+		seen = append(seen, lt)
+		return nil
+	}
+
+	var out strings.Builder
+	require.NoError(t, patchSession(&out, path, 42, "linux", liveApply))
+	require.Len(t, seen, 1)
+	_, isAOT := seen[0].(*liveAOT)
+	require.True(t, isAOT)
+	require.Contains(t, out.String(), "file patch failed")
+	require.Contains(t, out.String(), "live-patched")
+
+	// The state records the file error and the live pid together.
+	b, err := os.ReadFile(state)
+	require.NoError(t, err)
+	var s map[string]struct {
+		Status  string `json:"status"`
+		LivePid int64  `json:"live_pid"`
+	}
+	require.NoError(t, json.Unmarshal(b, &s))
+	require.Contains(t, s[path].Status, "error:")
+	require.Equal(t, int64(42), s[path].LivePid)
+
+	// A second session of the same process skips the live step.
+	var again strings.Builder
+	seen = nil
+	require.NoError(t, patchSession(&again, path, 42, "linux", liveApply))
+	require.Empty(t, seen)
+	require.NotContains(t, again.String(), "live-patched")
+
+	// A restarted process is live-patched again.
+	var restarted strings.Builder
+	require.NoError(t, patchSession(&restarted, path, 43, "linux", liveApply))
+	require.Len(t, seen, 1)
+	require.Contains(t, restarted.String(), "live-patched")
+}
+
+// TestPatchSessionReadonlyTargetLiveFails covers both halves failing: the
+// session reports the file error.
+func TestPatchSessionReadonlyTargetLiveFails(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	path := writeTmp(t, file)
+	dir := filepath.Dir(path)
+	require.NoError(t, os.Chmod(dir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", filepath.Join(t.TempDir(), "state.json"))
+
+	var out strings.Builder
+	err := patchSession(&out, path, 42, "linux", func(int, liveTarget, string) error { return errors.New("no proc") })
+	require.Error(t, err)
+	require.Contains(t, out.String(), "file patch failed")
+	require.Contains(t, out.String(), "live patch skipped: no proc")
+}
+
+// TestPatchSessionErrorStateRetries: an "error:" state entry records a
+// failed attempt and must not silence the next one.
+func TestPatchSessionErrorStateRetries(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	path := writeTmp(t, file)
+	st, err := os.Stat(path)
+	require.NoError(t, err)
+	state := filepath.Join(t.TempDir(), "state.json")
+	entry, err := json.Marshal(map[string]any{path: map[string]any{
+		"size":   st.Size(),
+		"mtime":  st.ModTime().Unix(),
+		"status": "error: boom",
+	}})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(state, entry, 0o644))
+	t.Setenv("AUTO_MODE_KEEP_LOCAL_STATE", state)
+
+	var out strings.Builder
+	require.NoError(t, patchSession(&out, path, 0, "darwin", func(int, liveTarget, string) error { return nil }))
+	status, _, err := inspect(path)
+	require.NoError(t, err)
+	require.Equal(t, "patched", status)
+	require.Contains(t, out.String(), "patched "+path)
 }
