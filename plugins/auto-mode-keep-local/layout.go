@@ -42,7 +42,7 @@ func inspect(path string) (string, applier, error) {
 		return "", nil, err
 	}
 	if lay != nil {
-		act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+		act, err := analyzeAOT(f, lay, denyAllLiteral, keepLocalLiteral)
 		if errors.Is(err, errAlreadyPatched) {
 			return "patched", nil, nil
 		}
@@ -71,8 +71,9 @@ func inspect(path string) (string, applier, error) {
 // patchFile rewrites the CLI binary at path atomically. A staged copy is
 // patched, re-signed when it is a Mach-O, then renamed over the original so a
 // running process keeps the inode. The next exec sees the patch. The resolved
-// applier comes back for the live-memory follow-up; it is nil when the binary
-// was already patched.
+// applier comes back for the live-memory follow-up, including when the staged
+// write fails: a read-only filesystem blocks the file. The caller can still
+// live-patch the process. It is nil when the binary was already patched.
 func patchFile(path string) (string, applier, error) {
 	status, act, err := inspect(path)
 	if err != nil {
@@ -83,41 +84,41 @@ func patchFile(path string) (string, applier, error) {
 	}
 	orig, err := os.Stat(path)
 	if err != nil {
-		return "", nil, err
+		return "", act, err
 	}
 	stage := path + ".akl-stage"
 	src, err := os.Open(path)
 	if err != nil {
-		return "", nil, err
+		return "", act, err
 	}
 	dst, err := os.OpenFile(stage, os.O_CREATE|os.O_TRUNC|os.O_RDWR, orig.Mode().Perm())
 	if err != nil {
 		src.Close()
-		return "", nil, err
+		return "", act, err
 	}
 	if _, err := dst.ReadFrom(src); err != nil {
 		src.Close()
 		dst.Close()
 		os.Remove(stage)
-		return "", nil, err
+		return "", act, err
 	}
 	src.Close()
 	if err := act.apply(dst); err != nil {
 		dst.Close()
 		os.Remove(stage)
-		return "", nil, err
+		return "", act, err
 	}
 	if err := dst.Close(); err != nil {
 		os.Remove(stage)
-		return "", nil, err
+		return "", act, err
 	}
 	if err := resignIfNeeded(stage); err != nil {
 		os.Remove(stage)
-		return "", nil, err
+		return "", act, err
 	}
 	if err := os.Rename(stage, path); err != nil {
 		os.Remove(stage)
-		return "", nil, err
+		return "", act, err
 	}
 	return "patched-now", act, nil
 }

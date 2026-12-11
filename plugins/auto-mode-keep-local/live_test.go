@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"runtime"
@@ -93,9 +94,45 @@ func TestLiveAOTWritesBoth(t *testing.T) {
 	require.Equal(t, le32(0x12345678), mem.b[0x100:0x104])
 	require.Equal(t, poolMarker, string(mem.b[0x200:0x208]))
 
-	// Second pass: values are already moved, nothing matches, loud error.
+	// Second pass: values are already moved; the process is recognized as carrying the patch.
 	_, err = lt.liveApply(mem, ranges)
-	require.Error(t, err)
+	require.ErrorIs(t, err, errAlreadyLive)
+}
+
+// TestLiveAOTPatchedWritesBoth drives the rebuild path: the file already
+// carries the patch while the process still maps the inode's bytes.
+func TestLiveAOTPatchedWritesBoth(t *testing.T) {
+	file, offs := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	path := writeTmp(t, file)
+	status, _, err := patchFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "patched-now", status)
+
+	lt, ok := liveTargetFor(path, nil)
+	require.True(t, ok)
+	patched, isPatched := lt.(*liveAOTPatched)
+	require.True(t, isPatched)
+
+	const base = int64(0x500000000)
+	size := int64(len(file))
+	ranges := []mapRange{{start: base, end: base + size, offset: 0, size: size, path: path}}
+	mem := &fakeMem{base: base, b: append([]byte{}, file...)}
+
+	n, err := patched.liveApply(mem, ranges)
+	require.NoError(t, err)
+	require.Equal(t, 2, n) // the entry redirect and the marker
+
+	// The entry and the marker now match the patched file.
+	patchedBytes, err := os.ReadFile(path)
+	require.NoError(t, err)
+	e8Off := int(patched.lay.blobOff + int64(patched.lay.e8Off))
+	require.Equal(t, patchedBytes[e8Off:e8Off+4], mem.b[e8Off:e8Off+4])
+	markerOff := int(patched.lay.blobOff+int64(patched.lay.strOff)) + offs["deny_all"]
+	require.Equal(t, poolMarker, string(mem.b[markerOff:markerOff+len(poolMarker)]))
+
+	// Second pass: the process is recognized as already carrying the patch.
+	_, err = patched.liveApply(mem, ranges)
+	require.ErrorIs(t, err, errAlreadyLive)
 }
 
 func TestLiveAOTUnmapped(t *testing.T) {
@@ -145,6 +182,19 @@ func TestLiveJSNoFalsePositiveWithoutContext(t *testing.T) {
 	_, err := liveJS{}.liveApply(mem, []mapRange{writableRange(base, 0x100, "a")})
 	require.ErrorContains(t, err, "no heap copy")
 	require.Contains(t, string(mem.b), `?"deny_all":"off"`) // bytes untouched
+}
+
+func TestLiveJSAlreadyLive(t *testing.T) {
+	const base = int64(0x72000000)
+	mem := &fakeMem{base: base, b: make([]byte, 0x400)}
+	fn := modeFuncText(0x100)
+	copy(mem.b[0x100:], fn)
+	// An earlier live pass already rewrote the branch.
+	i := bytes.Index(mem.b[0x100:0x300], []byte(jsFlagBranchOrig))
+	require.Greater(t, i, 0)
+	copy(mem.b[0x100+i:], []byte(jsFlagBranchLive))
+	_, err := liveJS{}.liveApply(mem, []mapRange{writableRange(base, 0x400, "[heap]")})
+	require.ErrorIs(t, err, errAlreadyLive)
 }
 
 // TestLivePatchProcessSelf exercises the /proc plumbing against the test

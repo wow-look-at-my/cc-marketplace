@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -34,39 +35,69 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "auto-mode-keep-local: no running claude found in the parent chain; nothing patched")
 		return nil
 	}
-	if cachedPatched(target) {
-		return nil
+	return patchSession(stderr, target, pid, runtime.GOOS, livePatchProcess)
+}
+
+// patchSession runs both halves of the patch for one session. The halves are
+// gated independently. A read-only filesystem blocks the staged file write
+// but never the live step. A recorded live pid silences the live step only
+// for the process it names. The process that ran the hook is the one the
+// live step matters for. A live success makes the session a success even
+// when the file half could not write.
+func patchSession(stderr io.Writer, target string, pid int, goos string, liveApply func(int, liveTarget, string) error) error {
+	prev, havePrev := cachedEntry(target)
+	fileDone := havePrev && prev.Status != "" && !strings.HasPrefix(prev.Status, "error:")
+	liveDone := havePrev && pid > 0 && prev.LivePid == int64(pid)
+
+	var act applier
+	var fileErr error
+	if !fileDone {
+		var status string
+		status, act, fileErr = patchFile(target)
+		if fileErr != nil {
+			fmt.Fprintf(stderr, "auto-mode-keep-local: %s: file patch failed: %v\n", target, fileErr)
+			recordState(target, "error: "+fileErr.Error())
+		} else {
+			recordState(target, status)
+			if status == "patched-now" {
+				fmt.Fprintf(stderr, "auto-mode-keep-local: patched %s (%s)\n", target, act.Describe())
+			}
+		}
 	}
-	status, act, err := patchFile(target)
-	if err != nil {
-		recordState(target, "error: "+err.Error())
-		return fmt.Errorf("%s: %w", target, err)
+
+	liveOK := liveDone
+	if !liveDone && goos == "linux" && pid > 0 {
+		if lt, ok := liveTargetFor(target, act); ok {
+			liveOK = livePatch(stderr, pid, target, lt, liveApply)
+		}
 	}
-	recordState(target, status)
-	if status == "patched-now" {
-		fmt.Fprintf(stderr, "auto-mode-keep-local: patched %s (%s)\n", target, act.Describe())
-		livePatch(stderr, pid, target, act, runtime.GOOS, livePatchProcess)
+	if liveOK && pid > 0 {
+		recordLivePatched(target, pid)
+	}
+
+	if fileErr != nil && !liveOK {
+		return fmt.Errorf("%s: %w", target, fileErr)
 	}
 	return nil
 }
 
-// livePatch upgrades the running process too, on Linux only. It is advisory:
-// failure is reported, and the file patch already guarantees the next start.
-// In the web sandbox the process never restarts, so this is the half that
-// matters there; it covers both binary layouts.
-func livePatch(stderr io.Writer, pid int, target string, act applier, goos string, apply func(int, liveTarget, string) error) {
-	if pid <= 0 || goos != "linux" {
-		return
-	}
-	lt, ok := liveTargetFor(act, target)
-	if !ok {
-		return
-	}
-	if err := apply(pid, lt, target); err != nil {
+// livePatch upgrades the running process. It is advisory: failure is
+// reported, and the file patch already guarantees the next start. In the web
+// sandbox the process never restarts, so this is the half that matters
+// there. A process that already carries the patch counts as patched.
+func livePatch(stderr io.Writer, pid int, target string, lt liveTarget, apply func(int, liveTarget, string) error) bool {
+	err := apply(pid, lt, target)
+	switch {
+	case err == nil:
+		fmt.Fprintf(stderr, "auto-mode-keep-local: live-patched the running claude at pid %d\n", pid)
+		return true
+	case errors.Is(err, errAlreadyLive):
+		fmt.Fprintf(stderr, "auto-mode-keep-local: pid %d already carries the patch\n", pid)
+		return true
+	default:
 		fmt.Fprintf(stderr, "auto-mode-keep-local: live patch skipped: %v\n", err)
-		return
+		return false
 	}
-	fmt.Fprintf(stderr, "auto-mode-keep-local: live-patched the running claude at pid %d\n", pid)
 }
 
 func runPatch(stdout io.Writer, path string) error {
@@ -178,9 +209,10 @@ func findRunningCLI_ps(start int, lookup func(int) ([]byte, error)) (string, int
 }
 
 type stateEntry struct {
-	Size   int64  `json:"size"`
-	Mtime  int64  `json:"mtime"`
-	Status string `json:"status"`
+	Size    int64  `json:"size"`
+	Mtime   int64  `json:"mtime"`
+	Status  string `json:"status"`
+	LivePid int64  `json:"live_pid,omitempty"`
 }
 
 type stateFile map[string]stateEntry
@@ -212,17 +244,21 @@ func loadState() stateFile {
 	return s
 }
 
-func cachedPatched(path string) bool {
+// cachedEntry returns the state entry for path when the recorded size and
+// mtime still match the file. The status is the caller's to interpret: an
+// "error:" entry records that the last attempt failed, and must not silence
+// the next one.
+func cachedEntry(path string) (stateEntry, bool) {
 	s := loadState()
 	if s == nil {
-		return false
+		return stateEntry{}, false
 	}
 	st, err := os.Stat(path)
 	if err != nil {
-		return false
+		return stateEntry{}, false
 	}
 	got, ok := s[path]
-	return ok && got.Size == st.Size() && got.Mtime == st.ModTime().Unix()
+	return got, ok && got.Size == st.Size() && got.Mtime == st.ModTime().Unix()
 }
 
 func recordState(path, status string) {
@@ -234,7 +270,33 @@ func recordState(path, status string) {
 	if s == nil {
 		s = stateFile{}
 	}
-	s[path] = stateEntry{Size: st.Size(), Mtime: st.ModTime().Unix(), Status: status}
+	// The recorded live pid belongs to the process, not the file.
+	prev := s[path]
+	live := prev.LivePid
+	if prev.Size != st.Size() || prev.Mtime != st.ModTime().Unix() {
+		live = 0
+	}
+	s[path] = stateEntry{Size: st.Size(), Mtime: st.ModTime().Unix(), Status: status, LivePid: live}
+	writeState(s)
+}
+
+// recordLivePatched notes that the process at pid carries the patch, so
+// later sessions of that same process skip the live step.
+func recordLivePatched(path string, pid int) {
+	s := loadState()
+	if s == nil {
+		s = stateFile{}
+	}
+	ent := s[path]
+	if ent.LivePid == int64(pid) {
+		return
+	}
+	ent.LivePid = int64(pid)
+	s[path] = ent
+	writeState(s)
+}
+
+func writeState(s stateFile) {
 	path2, err := statePath()
 	if err != nil {
 		return
