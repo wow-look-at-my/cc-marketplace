@@ -15,6 +15,13 @@ import (
 // an e8 table carrying the given literals.
 func buildAOT(t *testing.T, entries []string, extraPool string) ([]byte, map[string]int) {
 	t.Helper()
+	return buildAOTF8(t, entries, nil, extraPool)
+}
+
+// buildAOTF8 adds an identifier table: 8-byte entries whose word0 packs the
+// pool offset at a later shift, the encoding the real payload uses.
+func buildAOTF8(t *testing.T, e8Entries, f8Entries []string, extraPool string) ([]byte, map[string]int) {
+	t.Helper()
 	const hdr = aotHdrSize
 	pool := []byte{}
 	offsets := map[string]int{}
@@ -30,20 +37,27 @@ func buildAOT(t *testing.T, entries []string, extraPool string) ([]byte, map[str
 	if extraPool != "" {
 		put(extraPool)
 	}
-	for _, e := range entries {
+	for _, e := range append(append([]string{}, e8Entries...), f8Entries...) {
 		if _, ok := offsets[e]; !ok {
 			put(e)
 		}
 	}
-	e8 := make([]byte, 0, 4*len(entries))
-	for _, e := range entries {
+	e8 := make([]byte, 0, 4*len(e8Entries))
+	for _, e := range e8Entries {
 		off := offsets[e]
 		e8 = append(e8, 0, 0, 0, 0)
 		binary.LittleEndian.PutUint32(e8[len(e8)-4:], uint32(off)<<7|uint32(len(e)))
 	}
+	f8 := make([]byte, 0, 8*len(f8Entries))
+	for _, e := range f8Entries {
+		f8 = append(f8, 0, 0, 0, 0, 0, 0, 0, 0)
+		binary.LittleEndian.PutUint32(f8[len(f8)-8:], uint32(offsets[e])<<8|uint32(len(e)))
+		binary.LittleEndian.PutUint32(f8[len(f8)-4:], 0x12000000) // word1: unrelated hash
+	}
 	strOff := hdr
 	e8Off := strOff + len(pool)
-	total := e8Off + len(e8)
+	f8Off := e8Off + len(e8)
+	total := f8Off + len(f8)
 	// parseAOTHeader demands big s1/s2/total; the padding lives after the tables.
 	pad := 12<<20 - total
 	if pad < 1<<16 {
@@ -58,12 +72,27 @@ func buildAOT(t *testing.T, entries []string, extraPool string) ([]byte, map[str
 	binary.LittleEndian.PutUint32(blob[aotStrOff+4:], uint32(len(pool)))
 	binary.LittleEndian.PutUint32(blob[aotE8Off:], uint32(e8Off))
 	binary.LittleEndian.PutUint32(blob[aotE8Off+4:], uint32(len(e8)))
+	binary.LittleEndian.PutUint32(blob[aotF8Off:], uint32(f8Off))
+	binary.LittleEndian.PutUint32(blob[aotF8Off+4:], uint32(len(f8)))
 	copy(blob[strOff:], pool)
 	copy(blob[e8Off:], e8)
+	copy(blob[f8Off:], f8)
 	// The fake file must itself be big enough for the inspect() size floor.
 	file := make([]byte, 16<<20)
 	copy(file, blob)
 	return file, offsets
+}
+
+// siteLabeled picks one write out of an action for assertion.
+func siteLabeled(t *testing.T, a *aotAction, label string) patchSite {
+	t.Helper()
+	for _, s := range a.sites {
+		if s.label == label {
+			return s
+		}
+	}
+	t.Fatalf("no %q site in %s", label, a.Describe())
+	return patchSite{}
 }
 
 func writeTmp(t *testing.T, data []byte) string {
@@ -94,7 +123,9 @@ func TestFindAndPatchAOT(t *testing.T) {
 
 	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
 	require.NoError(t, err)
-	require.Equal(t, uint32(offs["keep_local"])<<7|uint32(len("keep_local")), act.e8EntryNew)
+	require.Len(t, act.sites, 2, "one entry redirect plus the marker")
+	site := siteLabeled(t, act, "e8 entry")
+	require.Equal(t, le32(uint32(offs["keep_local"])<<7|uint32(len("keep_local"))), site.give)
 
 	require.NoError(t, act.apply(f))
 
@@ -121,15 +152,89 @@ func TestAOTNoBlob(t *testing.T) {
 	require.Contains(t, err.Error(), "layout changed")
 }
 
-func TestAOTTwoDenyEntriesLoud(t *testing.T) {
+// A release that names deny_all from several index entries still patches:
+// every entry is redirected, so none can observe the orphaned bytes.
+func TestAOTTwoDenyEntriesPatched(t *testing.T) {
 	file, _ := buildAOT(t, []string{"deny_all", "keep_local", "deny_all"}, "")
 	f := openTmp(t, writeTmp(t, file))
 	st, err := f.Stat()
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
+	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.NoError(t, err)
+	require.Len(t, act.sites, 3)
+	require.NoError(t, act.apply(f))
 	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
-	require.ErrorContains(t, err, "interned 2 times")
+	require.True(t, errors.Is(err, errAlreadyPatched))
+}
+
+// A pool carrying the literal's bytes twice makes the marker write ambiguous,
+// so it fails loudly with the count.
+func TestAOTDenyPoolTwiceLoud(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "Adeny_all")
+	f := openTmp(t, writeTmp(t, file))
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.ErrorContains(t, err, "appears 2 times in the pool")
+}
+
+// An upgrade that interns the string in the identifier table instead of the
+// literal table patches with that table's encoding.
+func TestAOTDenyInF8Only(t *testing.T) {
+	file, offs := buildAOTF8(t, []string{"server_input_rewritten"}, []string{"deny_all", "keep_local"}, "")
+	f := openTmp(t, writeTmp(t, file))
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.NoError(t, err)
+	site := siteLabeled(t, act, "f8 entry")
+	require.Equal(t, le32(uint32(offs["keep_local"])<<8|uint32(len("keep_local"))), site.give)
+	require.NoError(t, act.apply(f))
+	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.True(t, errors.Is(err, errAlreadyPatched))
+}
+
+// Entries in both tables are redirected with their own table's encoding.
+func TestAOTDenyInBothTables(t *testing.T) {
+	file, offs := buildAOTF8(t, []string{"deny_all"}, []string{"keep_local"}, "")
+	path := writeTmp(t, file)
+	f := openTmp(t, path)
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.NoError(t, err)
+	require.Len(t, act.sites, 2)
+	require.Equal(t, le32(uint32(offs["keep_local"])<<7|uint32(len("keep_local"))),
+		siteLabeled(t, act, "e8 entry").give)
+	require.NoError(t, act.apply(f))
+
+	// After the write the literal has no entry left, the marker stands once.
+	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.True(t, errors.Is(err, errAlreadyPatched))
+}
+
+// A header slot that does not describe an identifier table is ignored rather
+// than rejected: the literal table still carries the patch.
+func TestAOTBadF8SlotIgnored(t *testing.T) {
+	file, _ := buildAOT(t, []string{"deny_all", "keep_local"}, "")
+	binary.LittleEndian.PutUint32(file[aotF8Off+4:], 5)
+	f := openTmp(t, writeTmp(t, file))
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	require.Zero(t, lay.f8Len)
+	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	require.NoError(t, err)
+	require.Len(t, act.sites, 2) // e8 entry + marker, as if the slot were empty
 }
 
 func TestAOTTwoKeepPoolCopiesLoud(t *testing.T) {
