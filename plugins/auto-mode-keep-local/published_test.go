@@ -8,6 +8,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,41 +18,65 @@ import (
 
 // TestPublishedCLIsCarryTheAnchors downloads the published CLI sidecars and
 // asserts every anchor in this patcher resolves against them. It is the
-// version-drift tripwire: a new Claude Code layout fails here, loudly,
-// instead of silently never patching. Run with -short to skip the network.
-//
-// latest is checked in whatever layout it ships.
+// version-drift tripwire: an upstream layout change fails CI on the day it
+// ships, loudly, instead of silently never patching. The newest releases the
+// registry carries are checked as they are, so ordinary upgrades - new flag
+// names, moved chunks, more interned entries. It keep passing with no edit.
+// Run with -short to skip the network.
 func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("network test")
 	}
+	const linuxPkg = "@anthropic-ai/claude-code-linux-x64"
 	type spec struct {
 		pkg     string
 		version string
-		wantAOT bool
+		layout  string // "aot", "js", or "any"
 	}
-	for _, s := range []spec{
-		{"@anthropic-ai/claude-code-linux-x64", "latest", false},
-		{"@anthropic-ai/claude-code-darwin-arm64", "latest", false},
-		{"@anthropic-ai/claude-code-linux-x64", "2.1.339", true},
-	} {
-		t.Run(s.pkg+"@"+s.version, func(t *testing.T) {
+	pinned := []spec{
+		{"@anthropic-ai/claude-code-darwin-arm64", "latest", "any"},
+		{linuxPkg, "2.1.339", "aot"},
+		{linuxPkg, "2.1.337", "js"},
+	}
+	has := func(version string) bool {
+		for _, s := range pinned {
+			if s.version == version {
+				return true
+			}
+		}
+		return false
+	}
+	for _, v := range newestVersions(t, linuxPkg, 3) {
+		if !has(v) {
+			pinned = append(pinned, spec{linuxPkg, v, "any"})
+		}
+	}
+	for _, s := range pinned {
+		t.Run(filepath.Base(s.pkg)+"@"+s.version, func(t *testing.T) {
 			path := extractBinary(t, s.pkg, s.version)
-			if s.wantAOT {
-				f, err := os.Open(path)
-				require.NoError(t, err)
-				st, err := f.Stat()
-				require.NoError(t, err)
-				lay, err := findAOT(f, st.Size())
-				f.Close()
-				require.NoError(t, err)
+			f, err := os.Open(path)
+			require.NoError(t, err)
+			st, err := f.Stat()
+			require.NoError(t, err)
+			lay, err := findAOT(f, st.Size())
+			f.Close()
+			require.NoError(t, err)
+			switch s.layout {
+			case "aot":
 				require.NotNil(t, lay, "expected a BUNAOT01 payload in %s %s", s.pkg, s.version)
+			case "js":
+				require.Nil(t, lay, "expected no BUNAOT01 payload in %s %s", s.pkg, s.version)
 			}
 			status, act, err := inspect(path)
 			require.NoError(t, err, "%s %s: anchors did not resolve", s.pkg, s.version)
 			t.Logf("%s %s: %s", s.pkg, s.version, status)
 			if act != nil {
 				t.Logf("  %s", act.Describe())
+			}
+			if s.layout != "any" {
+				require.Equal(t, "patchable", status)
+				_, isAOT := act.(*aotAction)
+				require.Equal(t, s.layout == "aot", isAOT, "%s %s resolved to the wrong layout", s.pkg, s.version)
 			}
 			status2, _, err := patchFile(path)
 			require.NoError(t, err)
@@ -59,6 +86,77 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 			require.Equal(t, "patched", status3)
 		})
 	}
+}
+
+// newestVersions returns the n highest published versions of pkg, per the
+// registry document.
+func newestVersions(t *testing.T, pkg string, n int) []string {
+	t.Helper()
+	resp, err := http.Get("https://registry.npmjs.org/" + pkg)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var doc struct {
+		Versions map[string]json.RawMessage `json:"versions"`
+	}
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(body, &doc))
+	var vs []string
+	for v := range doc.Versions {
+		vs = append(vs, v)
+	}
+	require.NotEmpty(t, vs, "%s document carried no versions", pkg)
+	sort.Slice(vs, func(i, j int) bool { return versionLess(vs[j], vs[i]) })
+	if len(vs) > n {
+		vs = vs[:n]
+	}
+	t.Logf("newest %s versions: %v", pkg, vs)
+	return vs
+}
+
+// A prerelease suffix sorts below the release it names; anything unparseable
+// sorts below everything.
+func versionLess(a, b string) bool {
+	as, bs := versionParts(a), versionParts(b)
+	if as == nil || bs == nil {
+		return as == nil && bs != nil
+	}
+	for i := range min(len(as), len(bs)) {
+		if as[i] != bs[i] {
+			return as[i] < bs[i]
+		}
+	}
+	if len(as) != len(bs) {
+		return len(as) < len(bs)
+	}
+	return strings.Contains(a, "-") && !strings.Contains(b, "-")
+}
+
+func versionParts(v string) []int64 {
+	var out []int64
+	for _, p := range strings.SplitN(v, "-", 2)[0:1] {
+		for _, part := range strings.Split(p, ".") {
+			n, err := strconv.ParseInt(part, 10, 64)
+			if err != nil {
+				return nil
+			}
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func TestVersionLess(t *testing.T) {
+	require.True(t, versionLess("2.1.337", "2.1.339"))
+	require.True(t, versionLess("2.1.9", "2.1.337"))
+	require.True(t, versionLess("2.9.0", "2.10.0"))
+	require.False(t, versionLess("2.1.339", "2.1.337"))
+	require.True(t, versionLess("2.1.339-beta.1", "2.1.339"))
+	require.True(t, versionLess("garbage", "0.0.1"))
+	vs := []string{"2.1.337", "2.1.9", "2.10.1", "2.1.339", "2.2.0"}
+	sort.Slice(vs, func(i, j int) bool { return versionLess(vs[j], vs[i]) })
+	require.Equal(t, []string{"2.10.1", "2.2.0", "2.1.339", "2.1.337", "2.1.9"}, vs)
 }
 
 func extractBinary(t *testing.T, pkg, version string) string {
