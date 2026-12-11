@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -13,8 +14,10 @@ import (
 	"strings"
 )
 
-// The web sandbox never restarts claude, so the file patch alone never takes
-// effect there.
+// The web sandbox never restarts claude, so the file patch alone never takes effect there.
+
+// errAlreadyLive reports a process that already carries the live patch.
+var errAlreadyLive = errors.New("already live-patched")
 
 // liveAOT rewrites every site of an AOT patch in the running process.
 type liveAOT struct {
@@ -23,7 +26,7 @@ type liveAOT struct {
 }
 
 func (l *liveAOT) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
-	writes := 0
+	writes, already := 0, 0
 	for _, s := range l.act.sites {
 		va, ok := fileOffsetToVA(ranges, l.path, s.fileOff)
 		if !ok {
@@ -33,15 +36,118 @@ func (l *liveAOT) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
 		if _, err := rw.ReadAt(cur, va); err != nil {
 			continue
 		}
-		if string(cur) != string(s.want) {
-			continue
+		switch {
+		case bytes.Equal(cur, s.want):
+			if _, err := rw.WriteAt(s.give, va); err != nil {
+				return writes, fmt.Errorf("writing at 0x%x: %w", va, err)
+			}
+			writes++
+		case bytes.Equal(cur, s.give):
+			already++
 		}
-		if _, err := rw.WriteAt(s.give, va); err != nil {
-			return writes, fmt.Errorf("writing at 0x%x: %w", va, err)
-		}
-		writes++
 	}
 	if writes == 0 {
+		if already > 0 {
+			return 0, errAlreadyLive
+		}
+		return 0, errors.New("no write site matched the running process's memory; next start uses the patched file")
+	}
+	return writes, nil
+}
+
+// liveAOTPatched rebuilds the live patch for a binary whose file already
+// carries it.
+type liveAOTPatched struct {
+	path string
+	lay  *aotLayout
+}
+
+func (l *liveAOTPatched) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
+	f, err := os.Open(l.path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	pool := make([]byte, l.lay.strLen)
+	if _, err := f.ReadAt(pool, l.lay.blobOff+int64(l.lay.strOff)); err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("reading pool: %w", err)
+	}
+	poolOff := l.lay.blobOff + int64(l.lay.strOff)
+	poolVA, poolOK := fileOffsetToVA(ranges, l.path, poolOff)
+	writes, already := 0, 0
+	for _, t := range []struct {
+		off       int64
+		length    uint32
+		entrySize int
+		lenBits   uint
+	}{
+		{l.lay.blobOff + int64(l.lay.e8Off), l.lay.e8Len, 4, 7},
+		{l.lay.blobOff + int64(l.lay.f8Off), l.lay.f8Len, 8, 8},
+	} {
+		if t.length == 0 || !poolOK {
+			continue
+		}
+		fileTbl, err := readTable(f, t.off, t.length, t.entrySize, "file")
+		if err != nil {
+			return writes, err
+		}
+		tblVA, ok := fileOffsetToVA(ranges, l.path, t.off)
+		if !ok {
+			continue
+		}
+		memTbl := make([]byte, t.length)
+		if _, err := rw.ReadAt(memTbl, tblVA); err != nil {
+			continue
+		}
+		for i := 0; i+4 <= len(memTbl); i += t.entrySize {
+			v := binary.LittleEndian.Uint32(memTbl[i:])
+			l2 := int(v & (uint32(1)<<t.lenBits - 1))
+			off := int(v >> t.lenBits)
+			if l2 == 0 || off+l2 > len(pool) {
+				continue
+			}
+			// The entry is matched by the bytes the process itself holds at the pooled offset.
+			cur := make([]byte, l2)
+			if _, err := rw.ReadAt(cur, poolVA+int64(off)); err != nil {
+				continue
+			}
+			if string(cur) != denyAllLiteral {
+				continue
+			}
+			give := fileTbl[i : i+4]
+			if bytes.Equal(give, memTbl[i:i+4]) {
+				already++
+				continue
+			}
+			if _, err := rw.WriteAt(give, tblVA+int64(i)); err != nil {
+				return writes, fmt.Errorf("writing at 0x%x: %w", tblVA+int64(i), err)
+			}
+			writes++
+		}
+	}
+	// The marker site: the patched file's pool carries the marker where the
+	// process still holds the orphaned literal.
+	if markerOff, marks := poolOccurrence(pool, poolMarker); marks == 1 && poolOK {
+		mva, ok := fileOffsetToVA(ranges, l.path, poolOff+int64(markerOff))
+		if ok {
+			cur := make([]byte, len(poolMarker))
+			if _, err := rw.ReadAt(cur, mva); err == nil {
+				switch string(cur) {
+				case poolMarker:
+					already++
+				case denyAllLiteral:
+					if _, err := rw.WriteAt([]byte(poolMarker), mva); err != nil {
+						return writes, fmt.Errorf("writing at 0x%x: %w", mva, err)
+					}
+					writes++
+				}
+			}
+		}
+	}
+	if writes == 0 {
+		if already > 0 {
+			return 0, errAlreadyLive
+		}
 		return 0, errors.New("no write site matched the running process's memory; next start uses the patched file")
 	}
 	return writes, nil
@@ -56,31 +162,42 @@ const jsFuncContext = "CLAUDE_CODE_USER_DELEGATED_SESSION_DIRECT_API"
 type liveJS struct{}
 
 func (liveJS) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
+	orig := []byte(jsFlagBranchOrig)
+	live := []byte(jsFlagBranchLive)
 	writes := 0
 	for _, m := range ranges {
 		if !m.writable {
 			continue
 		}
-		n, err := liveApplyMapping(rw, m)
+		n, err := liveApplyMapping(rw, m, orig, live)
 		if err != nil {
 			return writes, err
 		}
 		writes += n
 	}
 	if writes == 0 {
+		// A contextual copy of the patched branch means an earlier pass
+		// already rewrote this process.
+		for _, m := range ranges {
+			if !m.writable {
+				continue
+			}
+			if n, _ := liveApplyMapping(rw, m, live, nil); n > 0 {
+				return 0, errAlreadyLive
+			}
+		}
 		return 0, errors.New("no heap copy of the mode function matched; next start uses the patched file")
 	}
 	return writes, nil
 }
 
 // liveApplyMapping scans one mapping in windows, rewriting each contextual
-// match with a direct write. Windows always advance by the chunk length, so
-// no read pattern can stall the loop.
-func liveApplyMapping(rw readWriterAt, m mapRange) (int, error) {
+// match of from with to. A nil to counts the contextual matches without
+// writing. Windows always advance by the chunk length, so no read pattern
+// can stall the loop.
+func liveApplyMapping(rw readWriterAt, m mapRange, from, to []byte) (int, error) {
 	const chunk = 4 << 20
-	orig := []byte(jsFlagBranchOrig)
-	live := []byte(jsFlagBranchLive)
-	L := int64(len(orig))
+	L := int64(len(from))
 	buf := make([]byte, chunk+L-1)
 	writes := 0
 	for rel := int64(0); rel < m.size; rel += chunk {
@@ -89,14 +206,18 @@ func liveApplyMapping(rw readWriterAt, m mapRange) (int, error) {
 		if n > 0 {
 			data := buf[:n]
 			lim := min(int64(n), chunk)
-			for _, hit := range allIndexes(data, orig) {
+			for _, hit := range allIndexes(data, from) {
 				if int64(hit) >= lim {
 					break
 				}
 				if !hasFuncContext(rw, m, rel+int64(hit)) {
 					continue
 				}
-				if _, err := rw.WriteAt(live, m.start+rel+int64(hit)); err != nil {
+				if to == nil {
+					writes++
+					continue
+				}
+				if _, err := rw.WriteAt(to, m.start+rel+int64(hit)); err != nil {
 					return writes, fmt.Errorf("writing at 0x%x: %w", m.start+rel+int64(hit), err)
 				}
 				writes++
@@ -144,12 +265,40 @@ type liveTarget interface {
 	liveApply(rw readWriterAt, ranges []mapRange) (int, error)
 }
 
-// liveTargetFor pairs a file-layout action with its in-process counterpart.
-func liveTargetFor(act applier, exePath string) (liveTarget, bool) {
-	switch a := act.(type) {
-	case *aotAction:
-		return &liveAOT{act: a, path: exePath}, true
-	case *jsAction:
+// liveTargetFor pairs a file-layout action with its in-process counterpart. A
+// nil action means the file already carries the patch; the target is then
+// rebuilt from the file's own layout. The running process keeps the inode, so
+// its memory still shows the unpatched bytes and the patched file supplies
+// the replacement values.
+func liveTargetFor(path string, act applier) (liveTarget, bool) {
+	if act != nil {
+		switch a := act.(type) {
+		case *aotAction:
+			return &liveAOT{act: a, path: path}, true
+		case *jsAction:
+			return liveJS{}, true
+		}
+		return nil, false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, false
+	}
+	lay, err := findAOT(f, st.Size())
+	f.Close()
+	if err == nil && lay != nil {
+		return &liveAOTPatched{path: path, lay: lay}, true
+	}
+	img, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	if jsModePatched.Match(img) || jsModeFunc.Match(img) {
 		return liveJS{}, true
 	}
 	return nil, false
@@ -166,7 +315,8 @@ func livePatchProcess(pid int, target liveTarget, exePath string) error {
 		return err
 	}
 	defer mem.Close()
-	if _, ok := target.(*liveAOT); ok {
+	switch target.(type) {
+	case *liveAOT, *liveAOTPatched:
 		ef, err := elf.Open(exePath)
 		if err != nil {
 			return fmt.Errorf("not an ELF binary anymore: %w", err)
