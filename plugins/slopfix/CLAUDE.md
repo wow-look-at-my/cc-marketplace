@@ -12,6 +12,13 @@ These replace the plugins. Each of those directories is gone. A rule with homes 
 
 **There are no `.go` files here, and there must not be.** A manifest that names a subcommand needs no Go. The `plugin-e2e` workflow checks each subcommand the manifest names against slopfix's source.
 
+### The tool.call module: a Bash read becomes Read
+
+A command hook can deny a Bash call or rewrite its `command`. However, it cannot change the tool. A hooks module's `tool.call` hook can answer the call itself. As a result, `hooks/register.ts` is the one place this plugin has code. It carries no rule. slopfix decides what maps and writes the note. The module only runs the calls.
+
+The module asks `slopfix.ape check read-plan` how a Bash read maps onto Read, runs each Read through `$.tool.call`, and returns the text as Bash's result. This is with slopfix's note as `context`. A command that does not map, or a Read that fails, runs as Bash. Core raises PreToolUse beneath every `tool.call` hook, so clean-bash's `file_read` deny never sees a mapped call.
+
+- **Tests**: `hooks/register.test.ts`, run by `claude plugin test plugins/slopfix`. They stub `process.run` at the slopfix boundary. The release workflow runs them for any plugin with a `hooks/*.test.ts`.
 
 ### The language server half
 
@@ -73,10 +80,17 @@ These facts were read out of the shipped bundle, per `/docs:claude-code-source`.
 
 The layer below that IS verified. slopfix's `langserver` tests drive the server over a pipe with a real JSON-RPC client. They cover `initialize`, publish on open and change, the cleared list on close, pull diagnostics, and the `null` shutdown result. Run the interactive check before you trust the registration.
 
+### Auto mode: SubagentStart
+
+Auto mode refuses a call whose input a hook changed, so in auto mode slopfix never sends `updatedInput`. `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
+
+Never add PATH shims that make a reviewed command do something else. Auto mode's classifier refuses that as a bypass of its review.
+
 ### Files
 
 - **Registration**: `plugins/slopfix/.lsp.json` runs `scripts/launch slopfix lsp`
 - **Hooks**: `plugins/slopfix/.claude-plugin/plugin.json`
+- **Hooks module**: `plugins/slopfix/hooks/register.ts`, registered by `plugins/slopfix/hooks/hooks.json`
 - **Launcher**: `plugins/slopfix/scripts/launch`, a link to `tools/plugin-launch/launch`
 
 Adding a rule to slopfix needs no edit here. That is the point of the arrangement. The plugin runs the default set, so a new rule arrives once buildhost publishes it.
