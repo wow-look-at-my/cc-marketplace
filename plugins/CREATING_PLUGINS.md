@@ -229,7 +229,7 @@ For local development before pushing:
 
 3. Test your commands/agents/skills
 
-4. Make changes and reinstall to test updates
+4. Make changes and install to test updates
 
 ### After Pushing
 
