@@ -71,12 +71,10 @@ func (f *fakeMem) WriteAt(p []byte, off int64) (int, error) {
 }
 
 func liveAct() *aotAction {
-	return &aotAction{
-		e8EntryFileOff: 0x100,
-		e8EntryWant:    0xdeadbeef,
-		e8EntryNew:     0x12345678,
-		markerFileOff:  0x200,
-	}
+	return &aotAction{sites: []patchSite{
+		{label: "e8 entry", fileOff: 0x100, want: le32(0xdeadbeef), give: le32(0x12345678)},
+		{label: "pool marker", fileOff: 0x200, want: []byte("deny_all"), give: []byte(poolMarker)},
+	}}
 }
 
 func writableRange(start, size int64, path string) mapRange {

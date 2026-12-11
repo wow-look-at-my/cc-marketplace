@@ -10,4 +10,6 @@ claude plugin install auto-mode-keep-local
 
 On Linux the hook also writes the change into the running process through `/proc/<pid>/mem`, so the session that first patched is already clean. That is the path the web sandbox depends on: its claude never restarts and always runs the latest version. On macOS the patch takes effect with the next exec. `AUTO_MODE_KEEP_LOCAL=never` opts a session out. The plugin ships no binary. `scripts/launch` fetches the patcher from buildhost.
 
+Matching the bytes it names locates every patch address, not by a version number or a hardcoded offset. Ordinary releases patch with no change to the patcher. CI downloads the newest published CLI versions on every push and resolves the anchors against each. An upstream layout change is a red build, not a silent miss.
+
 See [CLAUDE.md](CLAUDE.md) for the layouts it patches and the exact byte writes.
