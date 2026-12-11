@@ -73,6 +73,12 @@ These facts were read out of the shipped bundle, per `/docs:claude-code-source`.
 
 The layer below that IS verified. slopfix's `langserver` tests drive the server over a pipe with a real JSON-RPC client. They cover `initialize`, publish on open and change, the cleared list on close, pull diagnostics, and the `null` shutdown result. Run the interactive check before you trust the registration.
 
+### Auto mode: SubagentStart
+
+Auto mode refuses a call whose input a hook changed, so in auto mode slopfix never sends `updatedInput`. `SubagentStart` runs `slopfix hook`, which gives a subagent the laziness rule where it cannot cut the sentences from the prompt.
+
+Never add PATH shims that make a reviewed command do something else. Auto mode's classifier refuses that as a bypass of its review.
+
 ### Files
 
 - **Registration**: `plugins/slopfix/.lsp.json` runs `scripts/launch slopfix lsp`
