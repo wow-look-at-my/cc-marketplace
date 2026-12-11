@@ -18,6 +18,8 @@ Diagnostics drain into an attachment on the NEXT turn. As a result, the prompt h
 
 The run step fails when the answer omits the nonce, which names the declined read rather than blaming the server.
 
+The out-of-order guard anchors on a `Checking registry` line, not on a delivery line. The server publishes on both open and save, the client dedups the same second set, and that drain delivers nothing and prints no delivery line. A guard keyed on the delivery line then reads a healthy run as one that ended on the edit. It goes red when the later publish lands between drains.
+
 `--model sonnet` is deliberate on both jobs. Each asserts the behavior of a hook or a server, which no model tier changes, and each runs on every push.
 
 ## go-toolchain-permission-grants

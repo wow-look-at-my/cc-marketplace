@@ -327,7 +327,8 @@ jobs:
             }
             // A registration with no drain after it means the edit was the LAST thing the run did, so no turn followed it. That is a prompt-ordering failure, not a server one, and saying so stops the next reader debugging the wrong half.
             const registeredAt = log.lastIndexOf("diagnostic file(s) from plugin:css-duplication");
-            const drainedAt = log.lastIndexOf("Returning ");
+            // Every drain pass logs "Checking registry", including a pass the client empties by dedup and never prints "Returning" for.
+            const drainedAt = log.lastIndexOf("LSP Diagnostics: Checking registry");
             if (registeredAt >= 0 && drainedAt < registeredAt) {
               failures.push("the edit was the run's LAST action, so no turn followed it to drain the diagnostics: the steps ran out of order");
             }
