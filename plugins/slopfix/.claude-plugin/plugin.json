@@ -77,6 +77,16 @@
           }
         ]
       }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/launch slopfix hook"
+          }
+        ]
+      }
     ]
   },
   "mh": {
