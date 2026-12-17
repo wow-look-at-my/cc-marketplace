@@ -217,7 +217,8 @@
         "Stop": { "$ref": "#/$defs/hookEventArray" },
         "PermissionRequest": { "$ref": "#/$defs/hookEventArray" },
         "UserPromptSubmit": { "$ref": "#/$defs/hookEventArray" },
-        "MessageDisplay": { "$ref": "#/$defs/hookEventArray" }
+        "MessageDisplay": { "$ref": "#/$defs/hookEventArray" },
+        "SubagentStart": { "$ref": "#/$defs/hookEventArray" }
       }
     },
     "hookEventArray": {
