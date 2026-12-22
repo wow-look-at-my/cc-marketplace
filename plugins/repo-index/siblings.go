@@ -10,23 +10,33 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
-
-	"github.com/wow-look-at-my/go-containers/set"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
-// maxSiblings caps one suggestion.
-const maxSiblings = 3
+const (
+	// maxSiblings caps one suggestion.
+	maxSiblings = 3
 
-// maxSurvey bounds the bytes one survey reads, so a hook stays fast in a large repository.
-const maxSurvey = 64 << 20
+	// surveyTime bounds how long a write waits for the survey.
+	surveyTime = 1500 * time.Millisecond
 
-// maxSurveyFile leaves out a generated or vendored file, which resembles everything.
-const maxSurveyFile = 512 << 10
+	// maxSurveyFile leaves out a generated or vendored file, which resembles everything.
+	maxSurveyFile = 512 << 10
 
-// minResemblance is the cosine similarity below which a file is not worth naming.
-const minResemblance = 0.12
+	// minWords is the fewest distinct words a new file needs to be compared at all.
+	minWords = 12
+
+	// minHeld is the divisor for the fewest words of the new file a sibling holds.
+	minHeld = 4
+
+	// minCoverage is the least share of the new file's weight a sibling holds.
+	minCoverage = 0.3
+)
 
 // Sibling is a file that resembles the new one.
 type Sibling struct {
@@ -41,6 +51,14 @@ type surveyResult struct {
 	unread   int
 }
 
+// candidate is a file of the repository, and which words of the new file it holds.
+type candidate struct {
+	path string
+	size int64
+	has  []bool
+	read bool
+}
+
 // isNewFile reports whether nothing is at path yet.
 func isNewFile(path string) bool {
 	_, err := os.Lstat(path)
@@ -49,11 +67,17 @@ func isNewFile(path string) bool {
 
 // survey ranks the files with the new file's extension by what they share
 // with its content. It leaves out the new file's own directory, because the
-// author chose that place and knows it.
-func survey(path, content string) (surveyResult, error) {
+// author chose that place and knows it. It stops reading at deadline.
+func survey(path, content string, deadline time.Time) (surveyResult, error) {
 	var res surveyResult
 	ext := filepath.Ext(path)
-	if ext == "" {
+	query := map[string]int{}
+	eachWord([]byte(content), func(w []byte) {
+		if _, ok := query[string(w)]; !ok {
+			query[string(w)] = len(query)
+		}
+	})
+	if ext == "" || len(query) < minWords {
 		return res, nil
 	}
 	dir := filepath.Dir(path)
@@ -85,84 +109,137 @@ func survey(path, content string) (surveyResult, error) {
 		return res, err
 	}
 
-	var paths []string
-	var docs []set.Set[string]
-	read := 0
+	var files []*candidate
 	for _, rel := range strings.Split(listed, "\x00") {
-		full := filepath.Join(res.root, rel)
 		if rel == "" || filepath.Dir(rel) == filepath.Dir(newRel) || isTestFile(rel) != isTestFile(newRel) {
 			continue
 		}
-		st, err := os.Lstat(full)
+		st, err := os.Lstat(filepath.Join(res.root, rel))
 		if err != nil || !st.Mode().IsRegular() || st.Size() > maxSurveyFile {
 			continue
 		}
-		if read+int(st.Size()) > maxSurvey {
-			res.unread++
-			continue
-		}
-		data, err := os.ReadFile(full)
-		if err != nil {
-			if os.IsNotExist(err) || os.IsPermission(err) {
-				res.unread++
-				continue
-			}
-			return res, err
-		}
-		read += len(data)
-		paths = append(paths, rel)
-		docs = append(docs, contentWords(string(data)))
+		files = append(files, &candidate{path: rel, size: st.Size()})
 	}
-	res.siblings = resembling(contentWords(content), paths, docs)
+	readAll(res.root, files, query, deadline)
+	var done []*candidate
+	for _, f := range files {
+		if f.read {
+			done = append(done, f)
+		}
+	}
+	res.unread = len(files) - len(done)
+	res.siblings = rank(done, len(query))
 	return res, nil
 }
 
-// resembling scores each document by the cosine of its rare words with the
-// query's. A word most files hold says nothing about any of them.
-func resembling(query set.Set[string], paths []string, docs []set.Set[string]) []Sibling {
-	freq := map[string]int{}
-	for _, d := range docs {
-		for w := range d.All() {
-			freq[w]++
-		}
+// readAll notes which words of query each file holds.
+func readAll(root string, files []*candidate, query map[string]int, deadline time.Time) {
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range runtime.GOMAXPROCS(0) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for time.Now().Before(deadline) {
+				i := int(next.Add(1)) - 1
+				if i >= len(files) {
+					return
+				}
+				f := files[i]
+				data, err := os.ReadFile(filepath.Join(root, f.path))
+				if err != nil {
+					continue
+				}
+				f.has = make([]bool, len(query))
+				eachWord(data, func(w []byte) {
+					if at, ok := query[string(w)]; ok {
+						f.has[at] = true
+					}
+				})
+				f.read = true
+			}
+		}()
 	}
-	weight := func(w string) float64 {
-		rarity := math.Log(1 + float64(len(docs))/float64(freq[w]))
-		return rarity * rarity
+	wg.Wait()
+}
+
+// rank orders files by the share of the new file's words they hold. A rare
+// word weighs more, and a file longer than average is discounted, because a
+// long file holds every word.
+func rank(files []*candidate, words int) []Sibling {
+	if len(files) == 0 {
+		return nil
 	}
-	length := func(words set.Set[string]) float64 {
-		sum := 0.0
-		for w := range words.All() {
-			if freq[w] > 0 {
-				sum += weight(w)
+	holders := make([]int, words)
+	total := 0.0
+	for _, f := range files {
+		total += float64(f.size)
+		for w, has := range f.has {
+			if has {
+				holders[w]++
 			}
 		}
-		return math.Sqrt(sum)
 	}
-	queryLength := length(query)
+	weights := make([]float64, words)
+	all := 0.0
+	for w, n := range holders {
+		if n > 0 {
+			rarity := math.Log(1 + float64(len(files))/float64(n))
+			weights[w] = rarity * rarity
+			all += weights[w]
+		}
+	}
+	average := total / float64(len(files))
 	var out []Sibling
-	for i, d := range docs {
+	for _, f := range files {
 		shared := 0.0
-		for w := range d.All() {
-			if query.Contains(w) {
-				shared += weight(w)
+		held := 0
+		for w, has := range f.has {
+			if has {
+				shared += weights[w]
+				held++
 			}
 		}
-		if shared == 0 {
+		if held*minHeld < words || shared < minCoverage*all {
 			continue
 		}
-		if score := shared / (queryLength * length(d)); score >= minResemblance {
-			out = append(out, Sibling{Path: paths[i], Score: score})
-		}
+		out = append(out, Sibling{Path: f.path, Score: shared / all / (0.5 + 0.5*float64(f.size)/average)})
 	}
 	sort.SliceStable(out, func(a, b int) bool { return out[a].Score > out[b].Score })
 	return out
 }
 
-var camelHump = regexp.MustCompile(`([a-z0-9])([A-Z])`)
-
-func contentWords(text string) set.Set[string] {
-	return set.Of(word.FindAllString(strings.ToLower(camelHump.ReplaceAllString(text, "$1 $2")), -1)...)
+// eachWord calls visit with each word of text in lower case.
+func eachWord(text []byte, visit func([]byte)) {
+	const shortest = 3
+	buf := make([]byte, 0, 64)
+	flush := func() {
+		if len(buf) >= shortest {
+			visit(buf)
+		}
+		buf = buf[:0]
+	}
+	lower := false
+	for _, c := range text {
+		switch {
+		case 'a' <= c && c <= 'z':
+			buf = append(buf, c)
+			lower = true
+		case 'A' <= c && c <= 'Z':
+			if lower {
+				flush()
+			}
+			buf = append(buf, c-'A'+'a')
+			lower = false
+		case '0' <= c && c <= '9' && len(buf) > 0:
+			buf = append(buf, c)
+			lower = true
+		default:
+			flush()
+			lower = false
+		}
+	}
+	flush()
 }
 
 var testFile = regexp.MustCompile(`(_test\.|\.test\.|_tests\.|(^|/)(testdata|tests?|fixtures)/)`)

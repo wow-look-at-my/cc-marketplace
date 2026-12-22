@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -101,6 +102,20 @@ func TestNothingIsSaidWhenThereIsNothingToSay(t *testing.T) {
 		assert.Empty(t, suggested(t, e, payload), name)
 	}
 	assert.Empty(t, errOut.String())
+}
+
+func TestASurveyStopsAtItsDeadlineAndSaysWhatItLeft(t *testing.T) {
+	root := repoWith(t, map[string]string{"allow/rules.xml": permissionTable, "ste/words.xml": proseTable})
+	res, err := survey(filepath.Join(root, "a/one.xml"), commandTable, time.Now().Add(-time.Second))
+	require.NoError(t, err)
+	assert.Empty(t, res.siblings)
+	assert.Equal(t, 2, res.unread)
+}
+
+func TestWordsAreReadInLowerCaseAndByTheirParts(t *testing.T) {
+	var got []string
+	eachWord([]byte(`denyWithMessage="x" HTTPServer v4p1_flash ab`), func(w []byte) { got = append(got, string(w)) })
+	assert.Equal(t, []string{"deny", "with", "message", "httpserver", "v4p1", "flash"}, got)
 }
 
 func TestATestIsComparedWithTestsOnly(t *testing.T) {

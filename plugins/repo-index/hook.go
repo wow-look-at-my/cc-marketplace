@@ -158,7 +158,7 @@ func (e env) suggestSiblings(in hookInput) int {
 	if in.ToolName != "Write" || path == "" || !isNewFile(path) {
 		return quiet()
 	}
-	found, err := survey(path, in.ToolInput.Content)
+	found, err := survey(path, in.ToolInput.Content, time.Now().Add(surveyTime))
 	if err != nil {
 		fmt.Fprintf(e.stderr, "repo-index: cannot survey the repository of %s: %v\n", path, err)
 		return quiet()
