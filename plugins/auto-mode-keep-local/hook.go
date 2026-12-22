@@ -13,11 +13,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 )
 
-// runHook is the SessionStart entry: find the running claude, patch its
-// binary file, and stay silent on success (SessionStart stdout reaches the
-// model's context).
+// runHook is the hook entry. SessionStart finds the running claude, patches
+// its binary file, and stays silent on success (SessionStart stdout reaches
+// the model's context). PermissionDenied records the denial.
 func runHook(stdin io.Reader, stderr io.Writer) error {
 	payload, _ := io.ReadAll(stdin)
 	if os.Getenv("AUTO_MODE_KEEP_LOCAL") == "never" {
@@ -27,6 +28,9 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 		HookEventName string `json:"hook_event_name"`
 	}
 	_ = json.Unmarshal(payload, &p)
+	if p.HookEventName == "PermissionDenied" {
+		return logDenial(payload, time.Now(), runningCLIPatched())
+	}
 	if p.HookEventName != "" && p.HookEventName != "SessionStart" {
 		return nil
 	}
@@ -36,6 +40,21 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 		return nil
 	}
 	return patchSession(stderr, target, pid, runtime.GOOS, livePatchProcess)
+}
+
+// runningCLIPatched reports whether the state file records a patch for the
+// claude above this process, live or in its file.
+func runningCLIPatched() bool {
+	target, pid, ok := findRunningCLI()
+	if !ok {
+		return false
+	}
+	entry, ok := cachedEntry(target)
+	if !ok {
+		return false
+	}
+	live := pid > 0 && entry.LivePid == int64(pid)
+	return live || strings.HasPrefix(entry.Status, "patched")
 }
 
 // patchSession runs both halves of the patch for one session. The halves are

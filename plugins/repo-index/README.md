@@ -21,6 +21,20 @@ something it already provides. Each repo appears here at most once per session.
 
 Ask again in the same session and nothing is added. Ask in a new session and it comes back.
 
+## Inside the repository
+
+When a session creates a file, the plugin compares it with the files of the same type elsewhere in that repository. It names the closest ones, so a session extends what is there and does not build it again.
+
+```
+You are creating bashclean/commands.xml. These files elsewhere in this
+repository look most like it. Read the closest one now. If it already does
+this job, extend it and drop the new file.
+
+- autoallow/rules.xml
+```
+
+The write goes through either way.
+
 ## Which repositories
 
 By default, the owner of the checkout you work in — its `origin` remote — and, failing that, your own GitHub account. Name owners explicitly in either file to override that:

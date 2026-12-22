@@ -29,6 +29,7 @@ Current limits, both stated by the patcher when they apply:
 - The plaintext layout keeps `deny_all` for DIRECT_API sessions, because that literal has its own bytes there. In the AOT layout the shared interned string means DIRECT_API sessions also get `keep_local`.
 - `AUTO_MODE_KEEP_LOCAL=never` skips the hook. `check <path>` reports anchor state without writing. `patch <path>` patches any binary by path.
 
+- **Denial log**: `plugins/auto-mode-keep-local/denials.go` - the `PermissionDenied` hook appends each denial to `denials.jsonl` in the user cache (`AUTO_MODE_KEEP_LOCAL_DENIALS` overrides), and `denials` prints it. The hook records only. It never answers `retry`. `written_input` comes from the transcript.
 - **Patcher**
 - **Hook**: `plugins/auto-mode-keep-local/hook.go` - parent-chain discovery, state cache, subcommands
 - **Registration**: `plugins/auto-mode-keep-local/.claude-plugin/plugin.json`, hooks through `scripts/launch`
