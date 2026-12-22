@@ -216,6 +216,7 @@
         "PostToolUse": { "$ref": "#/$defs/hookEventArray" },
         "Stop": { "$ref": "#/$defs/hookEventArray" },
         "PermissionRequest": { "$ref": "#/$defs/hookEventArray" },
+        "PermissionDenied": { "$ref": "#/$defs/hookEventArray" },
         "UserPromptSubmit": { "$ref": "#/$defs/hookEventArray" },
         "MessageDisplay": { "$ref": "#/$defs/hookEventArray" },
         "SubagentStart": { "$ref": "#/$defs/hookEventArray" }
