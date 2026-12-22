@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -17,6 +18,11 @@ type hookInput struct {
 	SessionID     string `json:"session_id"`
 	Prompt        string `json:"prompt"`
 	Cwd           string `json:"cwd"`
+	ToolName      string `json:"tool_name"`
+	ToolInput     struct {
+		FilePath string `json:"file_path"`
+		Content  string `json:"content"`
+	} `json:"tool_input"`
 }
 
 type hookOutput struct {
@@ -68,6 +74,9 @@ func run(r io.Reader, e env) int {
 	if err := json.Unmarshal(data, &in); err != nil {
 		fmt.Fprintf(e.stderr, "repo-index: hook input is not valid JSON: %v\n", err)
 		return 1
+	}
+	if in.HookEventName == "PreToolUse" {
+		return e.suggestSiblings(in)
 	}
 	if in.HookEventName != "UserPromptSubmit" || strings.TrimSpace(in.Prompt) == "" {
 		fmt.Fprint(e.stdout, "{}\n")
@@ -130,6 +139,58 @@ func run(r io.Reader, e env) int {
 		AdditionalContext: render(fresh),
 	}}
 	encoded, err := json.Marshal(out)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "repo-index: cannot encode output: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(e.stdout, "%s\n", encoded)
+	return 0
+}
+
+// suggestSiblings names the files that a new file resembles, each at most once
+// per session. It never decides about the write.
+func (e env) suggestSiblings(in hookInput) int {
+	quiet := func() int {
+		fmt.Fprint(e.stdout, "{}\n")
+		return 0
+	}
+	path := in.ToolInput.FilePath
+	if in.ToolName != "Write" || path == "" || !isNewFile(path) {
+		return quiet()
+	}
+	found, err := survey(path, in.ToolInput.Content, time.Now().Add(surveyTime))
+	if err != nil {
+		fmt.Fprintf(e.stderr, "repo-index: cannot survey the repository of %s: %v\n", path, err)
+		return quiet()
+	}
+	if found.unread > 0 {
+		fmt.Fprintf(e.stderr, "repo-index: %d file(s) of %s were not compared with %s\n", found.unread, found.root, path)
+	}
+
+	seen := map[string]bool{}
+	if in.SessionID != "" {
+		seen = readState(e.stateIn, in.SessionID)
+	}
+	var fresh []Sibling
+	for _, s := range found.siblings {
+		key := filepath.Join(found.root, s.Path)
+		if len(fresh) < maxSiblings && !seen[key] {
+			seen[key] = true
+			fresh = append(fresh, s)
+		}
+	}
+	if len(fresh) == 0 {
+		return quiet()
+	}
+	if in.SessionID != "" {
+		if err := writeState(e.stateIn, in.SessionID, seen); err != nil {
+			fmt.Fprintf(e.stderr, "repo-index: %v -- these suggestions can repeat later in the session\n", err)
+		}
+	}
+	encoded, err := json.Marshal(hookOutput{HookSpecificOutput: &hookSpecificOutput{
+		HookEventName:     "PreToolUse",
+		AdditionalContext: renderSiblings(path, fresh),
+	}})
 	if err != nil {
 		fmt.Fprintf(e.stderr, "repo-index: cannot encode output: %v\n", err)
 		return 1

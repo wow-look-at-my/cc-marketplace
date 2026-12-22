@@ -25,7 +25,7 @@ func main() {
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) < 1 {
-		fmt.Fprintln(stderr, "usage: auto-mode-keep-local <hook|patch|check|version> [path]")
+		fmt.Fprintln(stderr, "usage: auto-mode-keep-local <hook|denials|patch|check|version> [path]")
 		return errUsage
 	}
 	switch args[0] {
@@ -34,6 +34,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return nil
 	case "hook":
 		return runHook(stdin, stderr)
+	case "denials":
+		return runDenials(stdout)
 	case "patch":
 		if len(args) < 2 {
 			return fmt.Errorf("patch needs the CLI binary path")
