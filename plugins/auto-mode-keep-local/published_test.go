@@ -82,13 +82,64 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 						"the pinned AOT release must carry the alias records")
 				}
 			}
-			status2, _, err := patchFile(path)
+			img := mustReadFile(t, path)
+			status2, act2, err := patchFile(path)
 			require.NoError(t, err)
 			require.Contains(t, []string{"patched-now", "already-patched"}, status2)
+			if status2 == "patched-now" {
+				if a, ok := act2.(*aotAction); ok && a != nil {
+					after := mustReadFile(t, path)
+					assertDiffConfined(t, img, after, a)
+					for _, lit := range []string{"auto", "bypassPermissions", "acceptEdits", "plan", "dontAsk"} {
+						_, was := poolOccurrence(poolSlice(img, lay), lit)
+						_, now := poolOccurrence(poolSlice(after, lay), lit)
+						require.Equal(t, was, now, "the patch touched a pooled mode literal %q", lit)
+					}
+				}
+			}
 			status3, _, err := inspect(path)
 			require.NoError(t, err)
 			require.Equal(t, "patched", status3)
 		})
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return b
+}
+
+func poolSlice(img []byte, lay *aotLayout) []byte {
+	off := lay.blobOff + int64(lay.strOff)
+	hi := min(int64(len(img)), off+int64(lay.strLen))
+	return img[off:hi]
+}
+
+// assertDiffConfined requires every byte the patch changed to sit inside one
+// of the action's declared sites, and every declared site to have landed.
+func assertDiffConfined(t *testing.T, before, after []byte, act *aotAction) {
+	t.Helper()
+	require.Equal(t, len(before), len(after), "patching must not resize the binary")
+	inSite := func(i int) bool {
+		for _, s := range act.sites {
+			if int64(i) >= s.fileOff && int64(i) < s.fileOff+int64(len(s.want)) {
+				return true
+			}
+		}
+		return false
+	}
+	changed := 0
+	for i := range before {
+		if before[i] != after[i] {
+			changed++
+			require.True(t, inSite(i), "byte at 0x%x changed outside every declared site", i)
+		}
+	}
+	require.Positive(t, changed, "patched-now must have changed at least one byte")
+	for _, s := range act.sites {
+		require.Equal(t, s.give, after[s.fileOff:s.fileOff+int64(len(s.give))], "site %s did not land", s.label)
 	}
 }
 

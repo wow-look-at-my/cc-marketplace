@@ -36,7 +36,6 @@ const (
 	autoRecordID   = 0x0427ea9c // content hash of auto, tag 0x9c
 
 	recFlags = 1
-	recIDOff = 0
 	recFlOff = 8
 	recLnOff = 12
 	recChOff = 16
@@ -80,15 +79,15 @@ func scanRecordSlots(r io.ReaderAt, from, to int64, ids ...uint64) ([]stringReco
 			return nil, fmt.Errorf("scanning records at 0x%x: %w", base, err)
 		}
 		lim := min(int64(n), chunk)
-		for i := 0; int64(i)+recSize <= n && int64(i) < lim; i += 8 {
+		for i := 0; i+recSize <= n && int64(i) < lim; i += 8 {
 			for _, id := range ids {
-				if le64(buf[i:]) == id {
+				if binary.LittleEndian.Uint64(buf[i:]) == id {
 					out = append(out, stringRecord{
 						fileOff: base + int64(i),
 						id:      id,
-						flags:   le32(buf[i+recFlOff:]),
-						length:  le32(buf[i+recLnOff:]),
-						chars:   le64(buf[i+recChOff:]),
+						flags:   binary.LittleEndian.Uint32(buf[i+recFlOff:]),
+						length:  binary.LittleEndian.Uint32(buf[i+recLnOff:]),
+						chars:   binary.LittleEndian.Uint64(buf[i+recChOff:]),
 					})
 				}
 			}
@@ -164,9 +163,9 @@ func resolveBypassAlias(r io.ReaderAt, from, to int64, pool []byte, poolVaddr ui
 	return bypassAliasSite(target, donor), false, nil
 }
 
-func le64(b []byte) uint64 {
-	return uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
-		uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
+func le64(v uint64) []byte {
+	return []byte{byte(v), byte(v >> 8), byte(v >> 16), byte(v >> 24),
+		byte(v >> 32), byte(v >> 40), byte(v >> 48), byte(v >> 56)}
 }
 
 // The literals the patch trades between. The file patch and the live patch

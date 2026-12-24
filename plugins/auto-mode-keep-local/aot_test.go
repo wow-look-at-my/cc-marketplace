@@ -355,7 +355,7 @@ func buildELFAlias(t *testing.T, opts aliasOpts) aliasFixture {
 		put(fx.bypassRec, bypassRecordID, len(bypassLiteral), fx.poolAddr+uint64(offs["bypassPermissions"]))
 	}
 	if opts.perturb {
-		file[poolAddr+int64(offs["bypassPermissions"])+int64(len(bypassLiteral)-1)] = 'x'
+		file[poolAddr+offs["bypassPermissions"]+len(bypassLiteral)-1] = 'x'
 	}
 	return fx
 }
