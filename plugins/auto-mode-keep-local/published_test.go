@@ -87,8 +87,13 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 			require.NoError(t, err)
 			require.Contains(t, []string{"patched-now", "already-patched"}, status2)
 			if a, ok := act2.(*aotAction); ok && a != nil {
-				require.Contains(t, a.Describe(), "bypass alias record",
-					"%s %s: an AOT release must carry the alias records", s.pkg, s.version)
+				if isMachO(img) {
+					// Mach-O keeps the record table out of the file.
+					require.Contains(t, a.Describe(), "bypass alias")
+				} else {
+					require.Contains(t, a.Describe(), "bypass alias record",
+						"%s %s: a Linux AOT release must carry the alias records", s.pkg, s.version)
+				}
 			}
 			if status2 == "patched-now" && !isMachO(img) {
 				// Mach-O re-signing rewrites the signature region out of

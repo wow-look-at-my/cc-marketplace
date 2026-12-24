@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/wow-look-at-my/go-containers/set"
 	"io"
 	"os"
 	"strconv"
@@ -39,9 +40,9 @@ func liveScanRegion(m mapRange, path string) bool {
 func liveBypassAlias(rw readWriterAt, ranges []mapRange, path string) (int, int, error) {
 	const maxScan, fileKeyTag = 1 << 30, int64(1) << 62
 	var slots []stringRecord
-	var seen []int64
+	var seen set.Set[int64]
 	isSeen := func(k int64) bool {
-		for _, s := range seen {
+		for s := range seen.All() {
 			if s == k {
 				return true
 			}
@@ -60,7 +61,7 @@ func liveBypassAlias(rw readWriterAt, ranges []mapRange, path string) (int, int,
 			if isSeen(key) {
 				continue
 			}
-			seen = append(seen, key)
+			seen.Add(key)
 			slots = append(slots, rec)
 		}
 	}
