@@ -10,7 +10,9 @@ On the AOT payload (2.1.339+) the patch also aliases the interned `bypassPermiss
 
 The session looks exactly like an ordinary auto session from the outside.
 
-The write is one 12-byte change per binary, at the record the payload's own content hashes identify. Releases resolve by shape and content on every run, not by a version table. A release whose record slot ships empty, 2.1.355 is one, keeps the rewrite patch and gets a loud note. The live step still aliases the record the process materialized in its own memory. The plaintext layout through 2.1.337 keeps the rewrite patch only.
+The write is one 12-byte change per binary, at the record the payload's own content hashes identify. Releases resolve by shape and content on every run, not by a version table. Linux keeps the record table in the file. The file patch and the live patch both find it, and forced bypass is a Linux behavior. The Mach-O payload carries only the pool and the index tables in the file. Its record table exists solely in the running process.
+
+macOS therefore keeps the rewrite patch. The file side reports the alias as a note. A Linux release whose record slot ships empty, 2.1.355 is one, keeps the rewrite patch and gets the same note. The live step still aliases the record the process materialized in its own memory. The plaintext layout through 2.1.337 keeps the rewrite patch only.
 
 ```bash
 claude plugin install auto-mode-keep-local

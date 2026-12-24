@@ -60,23 +60,22 @@ func (rec *stringRecord) spells(pool []byte, poolVaddr uint64, spell string) boo
 	return po+int(rec.length) <= len(pool) && string(pool[po:po+int(rec.length)]) == spell
 }
 
-// scanRecordSlots reads [from,to) of r in fixed windows and returns
-// every 8-aligned position whose u64 holds one of the record ids, with its
-// fields. A window reads one record of slack past its span so a record
-// straddling a boundary is still read whole. Only positions in the window's
-// own span are reported, so nothing is seen twice.
-func scanRecordSlots(r io.ReaderAt, from, to int64, ids ...uint64) ([]stringRecord, error) {
+// scanRecordSlots reads [from,to) of r in fixed windows and returns every
+// 8-aligned position whose u64 holds one of the record ids, with its fields.
+// A window reads one record of slack past its span so a record straddling a
+// boundary is still read whole. Only positions in the window's own span are
+// reported, so nothing is seen twice. The positions are read coordinates:
+// file offsets for a file image, virtual addresses for process memory.
+func scanRecordSlots(r io.ReaderAt, from, to int64, ids ...uint64) []stringRecord {
 	const chunk = 8 << 20
 	buf := make([]byte, chunk+recSize)
 	var out []stringRecord
 	for base := from; base < to; base += chunk {
 		want := min(int64(len(buf)), to-base)
-		n, err := r.ReadAt(buf[:want], base)
+		n, _ := r.ReadAt(buf[:want], base)
 		if n <= 0 {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return nil, fmt.Errorf("scanning records at 0x%x: %w", base, err)
+			// An unmappable window (a PROT_NONE gap, a zero-filled file hole) carries no records.
+			continue
 		}
 		lim := min(int64(n), chunk)
 		for i := 0; i+recSize <= n && int64(i) < lim; i += 8 {
@@ -96,7 +95,7 @@ func scanRecordSlots(r io.ReaderAt, from, to int64, ids ...uint64) ([]stringReco
 			break
 		}
 	}
-	return out, nil
+	return out
 }
 
 // bypassAliasSite is the one 12-byte write that aliases the interned
@@ -118,23 +117,22 @@ func bypassAliasSite(target, donor *stringRecord) patchSite {
 	}
 }
 
-// resolveBypassAlias decides the alias state of an image (a file, or a
-// process's memory via shiftReader) over [from,to), validating record bodies
-// against pool, the same image's character pool.
-func resolveBypassAlias(r io.ReaderAt, from, to int64, pool []byte, poolVaddr uint64) (patchSite, bool, error) {
-	slots, err := scanRecordSlots(r, from, to, autoRecordID, bypassRecordID)
-	if err != nil {
-		return patchSite{}, false, err
-	}
+// decideBypassAlias turns a set of record-id slots into the alias verdict.
+// contentOK reports whether a record's chars point at spell, reading however
+// the caller's image stores it. This covers the file's pool, or a process's
+// memory by virtual address. Slots already aliasing to the donor make the
+// image already-patched. A missing donor or a bypassPermissions id present
+// in no live shape fails with a name.
+func decideBypassAlias(slots []stringRecord, contentOK func(*stringRecord, string) bool) (patchSite, bool, error) {
 	var donor, target *stringRecord
-	nAuto, nBypass := 0, 0
+	nAuto, nBypass, nAliased := 0, 0, 0
 	for i := range slots {
 		rec := &slots[i]
 		if rec.id != autoRecordID {
 			continue
 		}
 		nAuto++
-		if donor == nil && rec.spells(pool, poolVaddr, autoLiteral) {
+		if donor == nil && contentOK(rec, autoLiteral) {
 			donor = rec
 		}
 	}
@@ -148,19 +146,31 @@ func resolveBypassAlias(r io.ReaderAt, from, to int64, pool []byte, poolVaddr ui
 		}
 		nBypass++
 		switch {
-		case target == nil && rec.spells(pool, poolVaddr, bypassLiteral):
+		case target == nil && contentOK(rec, bypassLiteral):
 			target = rec
 		case rec.flags == recFlags && rec.length == uint32(len(autoLiteral)) && rec.chars == donor.chars:
-			return patchSite{}, true, nil
+			nAliased++
 		}
 	}
-	if target == nil {
-		if nBypass == 0 {
-			return patchSite{}, false, fmt.Errorf("no %q string record: layout changed", bypassLiteral)
-		}
-		return patchSite{}, false, fmt.Errorf("the %q record slots (%d) hold neither %q nor the alias: layout changed", bypassLiteral, nBypass, bypassLiteral)
+	if target != nil {
+		return bypassAliasSite(target, donor), false, nil
 	}
-	return bypassAliasSite(target, donor), false, nil
+	if nAliased > 0 {
+		return patchSite{}, true, nil
+	}
+	if nBypass == 0 {
+		return patchSite{}, false, fmt.Errorf("no %q string record: layout changed", bypassLiteral)
+	}
+	return patchSite{}, false, fmt.Errorf("the %q record slots (%d) hold neither %q nor the alias: layout changed", bypassLiteral, nBypass, bypassLiteral)
+}
+
+// resolveBypassAlias decides the alias state of a file image over [from,to),
+// validating record bodies against pool, the payload's own character pool.
+func resolveBypassAlias(f io.ReaderAt, from, to int64, pool []byte, poolVaddr uint64) (patchSite, bool, error) {
+	slots := scanRecordSlots(f, from, to, autoRecordID, bypassRecordID)
+	return decideBypassAlias(slots, func(rec *stringRecord, spell string) bool {
+		return rec.spells(pool, poolVaddr, spell)
+	})
 }
 
 func le64(v uint64) []byte {
@@ -207,7 +217,6 @@ type patchSite struct {
 type aotAction struct {
 	sites []patchSite
 	notes []string
-	lay   *aotLayout
 }
 
 // Notes names the patch parts that resolved to nothing on this layout.
@@ -412,12 +421,13 @@ func analyzeAOT(f io.ReaderAt, lay *aotLayout) (*aotAction, error) {
 	}
 	var notes []string
 	aliasOK := false
-	poolVaddr, dataEnd, err := loadVaddr(f, lay.blobOff+int64(lay.strOff))
+	poolVaddr, err := loadVaddr(f, lay.blobOff+int64(lay.strOff))
 	if err != nil {
 		notes = append(notes, "bypass alias: "+err.Error())
 		aliasOK = true
 	} else {
-		scanTo := min(int64(lay.blobOff)+int64(lay.total), dataEnd)
+		// The records live in the payload's data section, which a Mach-O can extend past its file window with zero fill.
+		scanTo := lay.blobOff + int64(lay.total)
 		site, isPatched, err := resolveBypassAlias(f, lay.blobOff, scanTo, pool, poolVaddr)
 		switch {
 		case err != nil:
@@ -432,7 +442,7 @@ func analyzeAOT(f io.ReaderAt, lay *aotLayout) (*aotAction, error) {
 	if patched == len(aotPairs) && aliasOK {
 		return nil, errAlreadyPatched
 	}
-	return &aotAction{sites: sites, notes: notes, lay: lay}, nil
+	return &aotAction{sites: sites, notes: notes}, nil
 }
 
 // pairRefs are the index entries that name one pair's literals exactly.

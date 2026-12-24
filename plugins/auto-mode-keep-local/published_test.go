@@ -86,7 +86,14 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 			status2, act2, err := patchFile(path)
 			require.NoError(t, err)
 			require.Contains(t, []string{"patched-now", "already-patched"}, status2)
-			if status2 == "patched-now" {
+			if a, ok := act2.(*aotAction); ok && a != nil {
+				require.Contains(t, a.Describe(), "bypass alias record",
+					"%s %s: an AOT release must carry the alias records", s.pkg, s.version)
+			}
+			if status2 == "patched-now" && !isMachO(img) {
+				// Mach-O re-signing rewrites the signature region out of
+				// necessity. The confined-diff check belongs to the patch
+				// writes alone. It runs on ELF where nothing else moves.
 				if a, ok := act2.(*aotAction); ok && a != nil {
 					after := mustReadFile(t, path)
 					assertDiffConfined(t, img, after, a)

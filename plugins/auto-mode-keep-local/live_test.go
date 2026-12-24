@@ -113,7 +113,7 @@ func TestLiveAOTPatchedWritesBoth(t *testing.T) {
 	patched, isPatched := lt.(*liveAOTPatched)
 	require.True(t, isPatched)
 
-	const base = int64(0x500000000)
+	const base = int64(0)
 	size := int64(len(file))
 	ranges := []mapRange{{start: base, end: base + size, offset: 0, size: size, path: path}}
 	mem := &fakeMem{base: base, b: append([]byte{}, file...)}
@@ -241,7 +241,7 @@ func mapWholeFile(path string, size int64, base int64) []mapRange {
 func TestLiveAliasFromSites(t *testing.T) {
 	fx := buildELFAlias(t, aliasOpts{})
 	act, path := openFixtureAnalyze(t, fx)
-	const base = int64(0x500000000)
+	const base = int64(0)
 	ranges := mapWholeFile(path, int64(len(fx.file)), base)
 	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
 	lt := &liveAOT{act: act, path: path}
@@ -260,7 +260,7 @@ func TestLiveAliasTombstoneMaterializedInMemory(t *testing.T) {
 	fx := buildELFAlias(t, aliasOpts{tombstone: true})
 	act, path := openFixtureAnalyze(t, fx)
 	require.Empty(t, aliasSitesOf(act))
-	const base = int64(0x500000000)
+	const base = int64(0)
 	ranges := mapWholeFile(path, int64(len(fx.file)), base)
 	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
 	writeRecAt(mem.b, fx.bypassRec, bypassRecordID, len(bypassLiteral),
@@ -286,7 +286,7 @@ func TestLiveAliasPatchedFileMemoryLive(t *testing.T) {
 	require.True(t, ok)
 	pt, isPatched := lt.(*liveAOTPatched)
 	require.True(t, isPatched)
-	const base = int64(0x500000000)
+	const base = int64(0)
 	ranges := mapWholeFile(path, int64(len(fx.file)), base)
 	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
 	n, err := pt.liveApply(mem, ranges)

@@ -433,8 +433,7 @@ func TestELFAliasPerturbedAnchorLoud(t *testing.T) {
 func TestLoadVaddrOnFixture(t *testing.T) {
 	fx := buildELFAlias(t, aliasOpts{})
 	f := openTmp(t, writeTmp(t, fx.file))
-	vaddr, end, err := loadVaddr(f, int64(fx.poolAddr))
+	vaddr, err := loadVaddr(f, int64(fx.poolAddr))
 	require.NoError(t, err)
 	require.Equal(t, fx.poolAddr, vaddr)
-	require.Equal(t, int64(len(fx.file)), end)
 }
