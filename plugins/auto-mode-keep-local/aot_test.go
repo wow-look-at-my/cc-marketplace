@@ -121,7 +121,7 @@ func TestFindAndPatchAOT(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, lay)
 
-	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	act, err := analyzeAOT(f, lay)
 	require.NoError(t, err)
 	require.Len(t, act.sites, 2, "one entry redirect plus the marker")
 	site := siteLabeled(t, act, "e8 entry")
@@ -129,7 +129,7 @@ func TestFindAndPatchAOT(t *testing.T) {
 
 	require.NoError(t, act.apply(f))
 
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.True(t, errors.Is(err, errAlreadyPatched), "second pass must report already-patched, got %v", err)
 
 	// The pooled deny_all bytes became the marker; nothing else moved.
@@ -161,11 +161,11 @@ func TestAOTTwoDenyEntriesPatched(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	act, err := analyzeAOT(f, lay)
 	require.NoError(t, err)
 	require.Len(t, act.sites, 3)
 	require.NoError(t, act.apply(f))
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.True(t, errors.Is(err, errAlreadyPatched))
 }
 
@@ -178,7 +178,7 @@ func TestAOTDenyPoolTwiceLoud(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.ErrorContains(t, err, "appears 2 times in the pool")
 }
 
@@ -191,12 +191,12 @@ func TestAOTDenyInF8Only(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	act, err := analyzeAOT(f, lay)
 	require.NoError(t, err)
 	site := siteLabeled(t, act, "f8 entry")
 	require.Equal(t, le32(uint32(offs["keep_local"])<<8|uint32(len("keep_local"))), site.give)
 	require.NoError(t, act.apply(f))
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.True(t, errors.Is(err, errAlreadyPatched))
 }
 
@@ -209,7 +209,7 @@ func TestAOTDenyInBothTables(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	act, err := analyzeAOT(f, lay)
 	require.NoError(t, err)
 	require.Len(t, act.sites, 2)
 	require.Equal(t, le32(uint32(offs["keep_local"])<<7|uint32(len("keep_local"))),
@@ -217,7 +217,7 @@ func TestAOTDenyInBothTables(t *testing.T) {
 	require.NoError(t, act.apply(f))
 
 	// After the write the literal has no entry left, the marker stands once.
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.True(t, errors.Is(err, errAlreadyPatched))
 }
 
@@ -232,7 +232,7 @@ func TestAOTBadF8SlotIgnored(t *testing.T) {
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
 	require.Zero(t, lay.f8Len)
-	act, err := analyzeAOT(f, lay, "deny_all", "keep_local")
+	act, err := analyzeAOT(f, lay)
 	require.NoError(t, err)
 	require.Len(t, act.sites, 2) // e8 entry + marker, as if the slot were empty
 }
@@ -245,7 +245,7 @@ func TestAOTTwoKeepPoolCopiesLoud(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.ErrorContains(t, err, "appears 2 times in the pool")
 }
 
@@ -256,7 +256,7 @@ func TestAOTNoMarkerNoLiteralLoud(t *testing.T) {
 	require.NoError(t, err)
 	lay, err := findAOT(f, st.Size())
 	require.NoError(t, err)
-	_, err = analyzeAOT(f, lay, "deny_all", "keep_local")
+	_, err = analyzeAOT(f, lay)
 	require.ErrorContains(t, err, "layout changed")
 }
 
