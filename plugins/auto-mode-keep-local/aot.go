@@ -1,4 +1,5 @@
-// aot.go holds poolMarker.
+// aot.go holds the literal-pair redirects the patch performs on a BUNAOT01
+// payload.
 
 package main
 
@@ -32,6 +33,18 @@ const (
 	denyAllLiteral   = "deny_all"
 	keepLocalLiteral = "keep_local"
 )
+
+// literalPair is one interned-string redirect.
+type literalPair struct {
+	want, keep, marker string
+	// poolScan demands each literal's bytes appear exactly once in the pool.
+	poolScan bool
+}
+
+// aotPairs is the whole patch, in apply order.
+var aotPairs = []literalPair{
+	{want: denyAllLiteral, keep: keepLocalLiteral, marker: poolMarker, poolScan: true},
+}
 
 type aotLayout struct {
 	blobOff        int64
@@ -188,13 +201,13 @@ type litRef struct {
 	lenBits  uint
 }
 
-// analyzeAOT resolves every index entry that names the want literal, in
-// either interned-string table. It returns the action for an unpatched
-// binary, errAlreadyPatched for a patched one, and a named failure for any
-// layout it cannot explain. Entries are matched by the bytes they name. A
-// release that interns the literal more times, renames functions, or moves
-// tables still resolves to the same writes.
-func analyzeAOT(f io.ReaderAt, lay *aotLayout, want, keep string) (*aotAction, error) {
+// analyzeAOT resolves every pair in aotPairs against the payload's index
+// tables. It returns the combined action for a binary missing any pair,
+// errAlreadyPatched when every pair is already applied. A named failure for
+// any layout it cannot explain. Entries are matched by the bytes they name.
+// A release that interns a literal from more entries, renames functions, or
+// moves tables still resolves to the same writes.
+func analyzeAOT(f io.ReaderAt, lay *aotLayout) (*aotAction, error) {
 	pool := make([]byte, lay.strLen)
 	if _, err := f.ReadAt(pool, lay.blobOff+int64(lay.strOff)); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("reading pool: %w", err)
@@ -207,7 +220,7 @@ func analyzeAOT(f io.ReaderAt, lay *aotLayout, want, keep string) (*aotAction, e
 	if err != nil {
 		return nil, err
 	}
-	var denyRefs, keepRefs []litRef
+	refs := make([]pairRefs, len(aotPairs))
 	scan := func(tbl []byte, label string, base int64, entrySize int, lenBits uint) {
 		limit := uint32(1)<<lenBits - 1
 		for i := 0; i < len(tbl); i += entrySize {
@@ -217,65 +230,136 @@ func analyzeAOT(f io.ReaderAt, lay *aotLayout, want, keep string) (*aotAction, e
 			if l == 0 || off+l > len(pool) {
 				continue
 			}
+			named := string(pool[off : off+l])
 			ref := litRef{label: label + " entry", entryOff: base + int64(i), cur: v, poolOff: off, lenBits: lenBits}
-			switch string(pool[off : off+l]) {
-			case want:
-				denyRefs = append(denyRefs, ref)
-			case keep:
-				keepRefs = append(keepRefs, ref)
+			for pi := range aotPairs {
+				switch named {
+				case aotPairs[pi].want:
+					refs[pi].want = append(refs[pi].want, ref)
+				case aotPairs[pi].keep:
+					refs[pi].keep = append(refs[pi].keep, ref)
+				}
 			}
 		}
 	}
 	scan(e8, "e8", lay.blobOff+int64(lay.e8Off), 4, 7)
 	scan(f8, "f8", lay.blobOff+int64(lay.f8Off), 8, 8)
 
-	if len(denyRefs) == 0 {
-		_, marks := poolOccurrence(pool, poolMarker)
-		keepOff, keepErr := solePoolOccurrence(pool, keep)
-		redirected := keepErr == nil && len(keepRefs) > 0
-		for _, r := range keepRefs {
-			if r.poolOff != keepOff {
-				redirected = false
-			}
-		}
-		if marks == 1 && redirected {
-			return nil, errAlreadyPatched
-		}
-		return nil, fmt.Errorf("no %q entry in the index tables and no single %q marker (%d): layout changed", want, poolMarker, marks)
-	}
-	if len(poolMarker) != len(want) {
-		return nil, fmt.Errorf("marker %q cannot replace %q in place", poolMarker, want)
-	}
-	denyPoolOff, err := solePoolOccurrence(pool, want)
-	if err != nil {
-		return nil, err
-	}
-	keepPoolOff := -1
-	for _, r := range keepRefs {
-		if keepPoolOff >= 0 && r.poolOff != keepPoolOff {
-			return nil, fmt.Errorf("%q entries point at different pool copies: layout changed", keep)
-		}
-		keepPoolOff = r.poolOff
-	}
-	if keepPoolOff < 0 {
-		ko, err := solePoolOccurrence(pool, keep)
+	var sites []patchSite
+	patched := 0
+	for pi, p := range aotPairs {
+		got, isPatched, err := analyzePair(pool, lay, p, refs[pi])
 		if err != nil {
 			return nil, err
 		}
-		keepPoolOff = ko
+		if isPatched {
+			patched++
+			continue
+		}
+		sites = append(sites, got...)
 	}
-	sites := make([]patchSite, 0, len(denyRefs)+1)
-	for _, r := range denyRefs {
-		give := uint32(keepPoolOff)<<r.lenBits | uint32(len(keep))
+	if patched == len(aotPairs) {
+		return nil, errAlreadyPatched
+	}
+	return &aotAction{sites: sites}, nil
+}
+
+// pairRefs are the index entries that name one pair's literals exactly.
+type pairRefs struct {
+	want, keep []litRef
+}
+
+// analyzePair builds one pair's writes. Every entry naming want re-pointed at
+// the pooled bytes the entries name as keep, plus the marker over want's
+// orphaned bytes. Offsets come from the entries themselves. A pool that holds
+// a literal's bytes at several entry offsets is a layout the patcher cannot
+// account for, and says so.
+func analyzePair(pool []byte, lay *aotLayout, p literalPair, refs pairRefs) ([]patchSite, bool, error) {
+	if len(p.marker) != len(p.want) {
+		return nil, false, fmt.Errorf("marker %q cannot replace %q in place", p.marker, p.want)
+	}
+	if len(refs.want) > 0 {
+		if _, ok := soleRefOffset(refs.want); !ok {
+			return nil, false, fmt.Errorf("%q entries point at different pool copies: layout changed", p.want)
+		}
+	}
+	if len(refs.keep) > 0 {
+		if _, ok := soleRefOffset(refs.keep); !ok {
+			return nil, false, fmt.Errorf("%q entries point at different pool copies: layout changed", p.keep)
+		}
+	}
+	if len(refs.want) == 0 {
+		_, marks := poolOccurrence(pool, p.marker)
+		redirected := len(refs.keep) > 0
+		if p.poolScan && redirected {
+			keepOff, err := solePoolOccurrence(pool, p.keep)
+			redirected = err == nil
+			for _, r := range refs.keep {
+				if r.poolOff != keepOff {
+					redirected = false
+				}
+			}
+		}
+		if marks == 1 && redirected {
+			return nil, true, nil
+		}
+		return nil, false, fmt.Errorf("no %q entry in the index tables and no single %q marker (%d): layout changed", p.want, p.marker, marks)
+	}
+	wantOff := refs.want[0].poolOff
+	if p.poolScan {
+		off, err := solePoolOccurrence(pool, p.want)
+		if err != nil {
+			return nil, false, err
+		}
+		wantOff = off
+	}
+	keepOff, hasKeep := soleRefOffset(refs.keep)
+	if !hasKeep {
+		if !p.poolScan {
+			return nil, false, fmt.Errorf("no index entry names %q: layout changed", p.keep)
+		}
+		off, err := solePoolOccurrence(pool, p.keep)
+		if err != nil {
+			return nil, false, err
+		}
+		keepOff = off
+	}
+	sites := make([]patchSite, 0, len(refs.want)+1)
+	for _, r := range refs.want {
+		give := uint32(keepOff)<<r.lenBits | uint32(len(p.keep))
 		sites = append(sites, patchSite{label: r.label, fileOff: r.entryOff, want: le32(r.cur), give: le32(give)})
 	}
 	sites = append(sites, patchSite{
 		label:   "pool marker",
-		fileOff: lay.blobOff + int64(lay.strOff) + int64(denyPoolOff),
-		want:    []byte(want),
-		give:    []byte(poolMarker),
+		fileOff: lay.blobOff + int64(lay.strOff) + int64(wantOff),
+		want:    []byte(p.want),
+		give:    []byte(p.marker),
 	})
-	return &aotAction{sites: sites}, nil
+	return sites, false, nil
+}
+
+// namesPairWant reports whether s names some pair's want literal exactly.
+func namesPairWant(s string) bool {
+	for _, p := range aotPairs {
+		if s == p.want {
+			return true
+		}
+	}
+	return false
+}
+
+// soleRefOffset returns the pool offset every ref names, and false when the
+// refs disagree or there are none.
+func soleRefOffset(refs []litRef) (int, bool) {
+	if len(refs) == 0 {
+		return 0, false
+	}
+	for _, r := range refs[1:] {
+		if r.poolOff != refs[0].poolOff {
+			return 0, false
+		}
+	}
+	return refs[0].poolOff, true
 }
 
 // errAlreadyPatched reports a binary that already carries the patch.
