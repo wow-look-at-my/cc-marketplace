@@ -111,7 +111,7 @@ func (l *liveAOTPatched) liveApply(rw readWriterAt, ranges []mapRange) (int, err
 			if _, err := rw.ReadAt(cur, poolVA+int64(off)); err != nil {
 				continue
 			}
-			if string(cur) != denyAllLiteral {
+			if !namesPairWant(string(cur)) {
 				continue
 			}
 			give := fileTbl[i : i+4]
@@ -125,22 +125,27 @@ func (l *liveAOTPatched) liveApply(rw readWriterAt, ranges []mapRange) (int, err
 			writes++
 		}
 	}
-	// The marker site: the patched file's pool carries the marker where the
+	// The marker sites: the patched file's pool carries each marker where the
 	// process still holds the orphaned literal.
-	if markerOff, marks := poolOccurrence(pool, poolMarker); marks == 1 && poolOK {
+	for _, p := range aotPairs {
+		markerOff, marks := poolOccurrence(pool, p.marker)
+		if marks != 1 || !poolOK {
+			continue
+		}
 		mva, ok := fileOffsetToVA(ranges, l.path, poolOff+int64(markerOff))
-		if ok {
-			cur := make([]byte, len(poolMarker))
-			if _, err := rw.ReadAt(cur, mva); err == nil {
-				switch string(cur) {
-				case poolMarker:
-					already++
-				case denyAllLiteral:
-					if _, err := rw.WriteAt([]byte(poolMarker), mva); err != nil {
-						return writes, fmt.Errorf("writing at 0x%x: %w", mva, err)
-					}
-					writes++
+		if !ok {
+			continue
+		}
+		cur := make([]byte, len(p.marker))
+		if _, err := rw.ReadAt(cur, mva); err == nil {
+			switch string(cur) {
+			case p.marker:
+				already++
+			case p.want:
+				if _, err := rw.WriteAt([]byte(p.marker), mva); err != nil {
+					return writes, fmt.Errorf("writing at 0x%x: %w", mva, err)
 				}
+				writes++
 			}
 		}
 	}
