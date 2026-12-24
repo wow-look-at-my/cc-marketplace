@@ -77,6 +77,10 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 				require.Equal(t, "patchable", status)
 				_, isAOT := act.(*aotAction)
 				require.Equal(t, s.layout == "aot", isAOT, "%s %s resolved to the wrong layout", s.pkg, s.version)
+				if s.layout == "aot" {
+					require.Contains(t, act.Describe(), "bypass alias record",
+						"the pinned AOT release must carry the alias records")
+				}
 			}
 			status2, _, err := patchFile(path)
 			require.NoError(t, err)

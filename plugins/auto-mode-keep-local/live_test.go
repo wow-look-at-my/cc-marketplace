@@ -218,3 +218,91 @@ func TestAllIndexes(t *testing.T) {
 	require.Equal(t, []int{2, 9, 13}, allIndexes([]byte("xxab yy  abzzab"), []byte("ab")))
 	require.Empty(t, allIndexes([]byte("nope"), []byte("ab")))
 }
+
+// openFixtureAnalyze resolves the action for an ELF alias fixture on disk.
+func openFixtureAnalyze(t *testing.T, fx aliasFixture) (*aotAction, string) {
+	t.Helper()
+	path := writeTmp(t, fx.file)
+	f := openTmp(t, path)
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	require.NotNil(t, lay)
+	act, err := analyzeAOT(f, lay)
+	require.NoError(t, err)
+	return act, path
+}
+
+func mapWholeFile(path string, size int64, base int64) []mapRange {
+	return []mapRange{{start: base, end: base + size, offset: 0, size: size, path: path, writable: true}}
+}
+
+func TestLiveAliasFromSites(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{})
+	act, path := openFixtureAnalyze(t, fx)
+	const base = int64(0x500000000)
+	ranges := mapWholeFile(path, int64(len(fx.file)), base)
+	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
+	lt := &liveAOT{act: act, path: path}
+	n, err := lt.liveApply(mem, ranges)
+	require.NoError(t, err)
+	require.Equal(t, len(act.sites), n)
+	require.Equal(t,
+		append(le32(uint32(len(autoLiteral))), le64(fx.poolAddr+uint64(fx.offs["auto"]))...),
+		mem.b[fx.bypassRec+recLnOff:fx.bypassRec+recSize])
+
+	_, err = lt.liveApply(mem, ranges)
+	require.ErrorIs(t, err, errAlreadyLive)
+}
+
+func TestLiveAliasTombstoneMaterializedInMemory(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{tombstone: true})
+	act, path := openFixtureAnalyze(t, fx)
+	require.Empty(t, aliasSitesOf(act))
+	const base = int64(0x500000000)
+	ranges := mapWholeFile(path, int64(len(fx.file)), base)
+	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
+	writeRecAt(mem.b, fx.bypassRec, bypassRecordID, len(bypassLiteral),
+		fx.poolAddr+uint64(fx.offs["bypassPermissions"]))
+	lt := &liveAOT{act: act, path: path}
+	n, err := lt.liveApply(mem, ranges)
+	require.NoError(t, err)
+	require.Equal(t, len(act.sites)+1, n, "the alias applies in memory although the file has no site")
+	require.Equal(t,
+		append(le32(uint32(len(autoLiteral))), le64(fx.poolAddr+uint64(fx.offs["auto"]))...),
+		mem.b[fx.bypassRec+recLnOff:fx.bypassRec+recSize])
+}
+
+// The patched-file rebuild: the file holds the alias, the process still maps
+// the unpatched bytes.
+func TestLiveAliasPatchedFileMemoryLive(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{})
+	path := writeTmp(t, fx.file)
+	status, _, err := patchFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "patched-now", status)
+	lt, ok := liveTargetFor(path, nil)
+	require.True(t, ok)
+	pt, isPatched := lt.(*liveAOTPatched)
+	require.True(t, isPatched)
+	const base = int64(0x500000000)
+	ranges := mapWholeFile(path, int64(len(fx.file)), base)
+	mem := &fakeMem{base: base, b: append([]byte{}, fx.file...)}
+	n, err := pt.liveApply(mem, ranges)
+	require.NoError(t, err)
+	require.Positive(t, n)
+	require.Equal(t,
+		append(le32(uint32(len(autoLiteral))), le64(fx.poolAddr+uint64(fx.offs["auto"]))...),
+		mem.b[fx.bypassRec+recLnOff:fx.bypassRec+recSize])
+}
+
+func aliasSitesOf(a *aotAction) []patchSite {
+	var out []patchSite
+	for _, s := range a.sites {
+		if s.label == "bypass alias record" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
