@@ -42,7 +42,7 @@ func inspect(path string) (string, applier, error) {
 		return "", nil, err
 	}
 	if lay != nil {
-		act, err := analyzeAOT(f, lay, denyAllLiteral, keepLocalLiteral)
+		act, err := analyzeAOT(f, lay)
 		if errors.Is(err, errAlreadyPatched) {
 			return "patched", nil, nil
 		}
