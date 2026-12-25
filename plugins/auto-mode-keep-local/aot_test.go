@@ -292,3 +292,148 @@ func mustMode(t *testing.T, path string) os.FileMode {
 	require.NoError(t, err)
 	return st.Mode().Perm()
 }
+
+// aliasOpts bends the ELF fixture away from the happy path.
+type aliasOpts struct {
+	tombstone bool
+	noAuto    bool // no auto record at all
+	perturb   bool // pooled bypassPermissions bytes corrupted
+}
+
+type aliasFixture struct {
+	file      []byte
+	blobOff   int64
+	poolAddr  uint64
+	autoRec   int64
+	bypassRec int64
+	offs      map[string]int
+}
+
+// writeRecAt lays one 24-byte string record into an image at off.
+func writeRecAt(b []byte, off int64, id uint64, length int, chars uint64) {
+	binary.LittleEndian.PutUint64(b[off:], id)
+	binary.LittleEndian.PutUint32(b[off+recFlOff:], recFlags)
+	binary.LittleEndian.PutUint32(b[off+recLnOff:], uint32(length))
+	binary.LittleEndian.PutUint64(b[off+recChOff:], chars)
+}
+
+// buildELFAlias lays out a loadable fake CLI: an ELF64 header whose single
+// PT_LOAD maps vaddr==file offset, the blob at 0x1000, and string records for
+// the alias after the index tables.
+func buildELFAlias(t *testing.T, opts aliasOpts) aliasFixture {
+	t.Helper()
+	body, offs := buildAOTF8(t, []string{"deny_all", "keep_local", autoLiteral, bypassLiteral}, nil, "")
+	const blobOff = 0x1000
+	file := make([]byte, len(body)+blobOff)
+	copy(file[blobOff:], body)
+	copy(file, []byte{0x7f, 'E', 'L', 'F'})
+	binary.LittleEndian.PutUint64(file[0x20:], 64) // e_phoff
+	binary.LittleEndian.PutUint16(file[0x36:], 56) // e_phentsize
+	binary.LittleEndian.PutUint16(file[0x38:], 1)  // e_phnum
+	binary.LittleEndian.PutUint32(file[64:], 1)    // PT_LOAD
+	binary.LittleEndian.PutUint64(file[72:], 0)    // p_offset
+	binary.LittleEndian.PutUint64(file[80:], 0)    // p_vaddr
+	binary.LittleEndian.PutUint64(file[88:], 0)    // p_paddr
+	binary.LittleEndian.PutUint64(file[96:], uint64(len(file)))
+	binary.LittleEndian.PutUint64(file[104:], uint64(len(file)))
+
+	poolAddr := blobOff + aotHdrSize
+	fx := aliasFixture{file: file, blobOff: blobOff, poolAddr: uint64(poolAddr), offs: offs}
+	put := func(off int64, id uint64, length int, chars uint64) {
+		writeRecAt(file, off, id, length, chars)
+	}
+	// Records live in the blob's own trailing pad, inside the declared total.
+	blobTotal := int64(binary.LittleEndian.Uint64(body[aotTotalOff:]))
+	fx.autoRec = blobOff + blobTotal - 0x80
+	fx.bypassRec = fx.autoRec + recSize
+	if !opts.noAuto {
+		put(fx.autoRec, autoRecordID, len(autoLiteral), fx.poolAddr+uint64(offs["auto"]))
+	}
+	if opts.tombstone {
+		binary.LittleEndian.PutUint64(file[fx.bypassRec:], bypassRecordID)
+	} else {
+		put(fx.bypassRec, bypassRecordID, len(bypassLiteral), fx.poolAddr+uint64(offs["bypassPermissions"]))
+	}
+	if opts.perturb {
+		file[poolAddr+offs["bypassPermissions"]+len(bypassLiteral)-1] = 'x'
+	}
+	return fx
+}
+
+func openFixture(t *testing.T, fx aliasFixture) (*os.File, *aotLayout) {
+	t.Helper()
+	path := writeTmp(t, fx.file)
+	f := openTmp(t, path)
+	st, err := f.Stat()
+	require.NoError(t, err)
+	lay, err := findAOT(f, st.Size())
+	require.NoError(t, err)
+	require.NotNil(t, lay)
+	return f, lay
+}
+
+func TestELFAliasAliases(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{})
+	f, lay := openFixture(t, fx)
+	act, err := analyzeAOT(f, lay)
+	require.NoError(t, err)
+	site := siteLabeled(t, act, "bypass alias record")
+	require.Equal(t, fx.bypassRec+recLnOff, site.fileOff)
+	want := append(le32(uint32(len(bypassLiteral))), le64(fx.poolAddr+uint64(fx.offs["bypassPermissions"]))...)
+	give := append(le32(uint32(len(autoLiteral))), le64(fx.poolAddr+uint64(fx.offs["auto"]))...)
+	require.Equal(t, want, site.want)
+	require.Equal(t, give, site.give)
+	require.NoError(t, act.apply(f))
+	after := make([]byte, recSize)
+	_, err = f.ReadAt(after, fx.bypassRec)
+	require.NoError(t, err)
+	require.Equal(t, give, after[recLnOff:])
+
+	_, err = analyzeAOT(f, lay)
+	require.True(t, errors.Is(err, errAlreadyPatched), "aliased payload must report already-patched, got %v", err)
+}
+
+// The literal pair still patches; the alias reports itself unavailable, and
+// the payload then counts as fully patched.
+func TestELFAliasTombstoneNotes(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{tombstone: true})
+	f, lay := openFixture(t, fx)
+	act, err := analyzeAOT(f, lay)
+	require.NoError(t, err)
+	require.Len(t, act.Notes(), 1)
+	require.Contains(t, act.Notes()[0], "bypass alias")
+	require.Contains(t, act.Notes()[0], "layout changed")
+	require.NoError(t, act.apply(f))
+	_, err = analyzeAOT(f, lay)
+	require.True(t, errors.Is(err, errAlreadyPatched))
+}
+
+func TestELFAliasNoDonorLoud(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{noAuto: true})
+	f, lay := openFixture(t, fx)
+	act, err := analyzeAOT(f, lay)
+	require.NoError(t, err, "a missing donor notes the alias instead of failing the patch")
+	require.Contains(t, act.Notes()[0], `no live "auto" string record`)
+	require.NoError(t, act.apply(f))
+	_, err = analyzeAOT(f, lay)
+	require.True(t, errors.Is(err, errAlreadyPatched))
+}
+
+// A pool that no longer spells bypassPermissions where the record points is
+// an anchor the alias cannot trust: it names the slots it found.
+func TestELFAliasPerturbedAnchorLoud(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{perturb: true})
+	f, lay := openFixture(t, fx)
+	act, err := analyzeAOT(f, lay)
+	require.NoError(t, err)
+	require.Contains(t, act.Notes()[0], "hold neither")
+	require.Contains(t, act.Notes()[0], "layout changed")
+}
+
+func TestLoadVaddrOnFixture(t *testing.T) {
+	fx := buildELFAlias(t, aliasOpts{})
+	f := openTmp(t, writeTmp(t, fx.file))
+	vaddr, err := loadVaddr(f, int64(fx.poolAddr))
+	require.NoError(t, err)
+	require.Equal(t, fx.poolAddr, vaddr)
+}
