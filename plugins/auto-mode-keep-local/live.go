@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/wow-look-at-my/go-containers/set"
 	"io"
 	"os"
 	"strconv"
@@ -23,6 +24,75 @@ var errAlreadyLive = errors.New("already live-patched")
 type liveAOT struct {
 	act  *aotAction
 	path string
+}
+
+// liveScanRegion picks a mapping worth hunting records in: one that maps the
+// binary, or an anonymous or bracketed-labeled one (heap, stack, the
+// zero-filled tail of a data segment).
+func liveScanRegion(m mapRange, path string) bool {
+	return m.writable || m.path == path
+}
+
+// liveBypassAlias resolves and applies the bypass alias against the running
+// process, hunting the record ids in its address space rather than the file.
+// A payload it cannot resolve is left for the file-side note, so it counts as
+// neither written nor already.
+func liveBypassAlias(rw readWriterAt, ranges []mapRange, path string) (int, int, error) {
+	const maxScan, fileKeyTag = 1 << 30, int64(1) << 62
+	var slots []stringRecord
+	var seen set.Set[int64]
+	isSeen := func(k int64) bool {
+		for s := range seen.All() {
+			if s == k {
+				return true
+			}
+		}
+		return false
+	}
+	for _, m := range ranges {
+		if !liveScanRegion(m, path) || m.size > maxScan {
+			continue
+		}
+		for _, rec := range scanRecordSlots(rw, m.start, m.end, autoRecordID, bypassRecordID) {
+			key := rec.fileOff
+			if m.path == path {
+				key = rec.fileOff + (m.offset - m.start) + fileKeyTag
+			}
+			if isSeen(key) {
+				continue
+			}
+			seen.Add(key)
+			slots = append(slots, rec)
+		}
+	}
+	site, done, err := decideBypassAlias(slots, func(rec *stringRecord, spell string) bool {
+		if rec.flags != recFlags || int(rec.length) != len(spell) {
+			return false
+		}
+		buf := make([]byte, len(spell))
+		n, _ := rw.ReadAt(buf, int64(rec.chars))
+		return n == len(buf) && string(buf) == spell
+	})
+	if err != nil {
+		return 0, 0, nil
+	}
+	if done {
+		return 0, 1, nil
+	}
+	cur := make([]byte, len(site.want))
+	if _, err := rw.ReadAt(cur, site.fileOff); err != nil {
+		return 0, 0, nil
+	}
+	switch {
+	case bytes.Equal(cur, site.want):
+		if _, err := rw.WriteAt(site.give, site.fileOff); err != nil {
+			return 0, 0, fmt.Errorf("writing bypass alias at 0x%x: %w", site.fileOff, err)
+		}
+		return 1, 0, nil
+	case bytes.Equal(cur, site.give):
+		return 0, 1, nil
+	}
+	return 0, 0, nil
 }
 
 func (l *liveAOT) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
@@ -46,6 +116,11 @@ func (l *liveAOT) liveApply(rw readWriterAt, ranges []mapRange) (int, error) {
 			already++
 		}
 	}
+	w, a, err := liveBypassAlias(rw, ranges, l.path)
+	if err != nil {
+		return writes, err
+	}
+	writes, already = writes+w, already+a
 	if writes == 0 {
 		if already > 0 {
 			return 0, errAlreadyLive
@@ -149,6 +224,11 @@ func (l *liveAOTPatched) liveApply(rw readWriterAt, ranges []mapRange) (int, err
 			}
 		}
 	}
+	w, a, err := liveBypassAlias(rw, ranges, l.path)
+	if err != nil {
+		return writes, err
+	}
+	writes, already = writes+w, already+a
 	if writes == 0 {
 		if already > 0 {
 			return 0, errAlreadyLive
