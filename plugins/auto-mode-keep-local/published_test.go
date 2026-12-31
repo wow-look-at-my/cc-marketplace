@@ -83,6 +83,9 @@ func TestPublishedCLIsCarryTheAnchors(t *testing.T) {
 				}
 			}
 			img := mustReadFile(t, path)
+			if lay != nil {
+				requirePromptsResolve(t, poolSlice(img, lay))
+			}
 			status2, act2, err := patchFile(path)
 			require.NoError(t, err)
 			require.Contains(t, []string{"patched-now", "already-patched"}, status2)

@@ -39,7 +39,9 @@ func runHook(stdin io.Reader, stderr io.Writer) error {
 		fmt.Fprintln(stderr, "auto-mode-keep-local: no running claude found in the parent chain; nothing patched")
 		return nil
 	}
-	return patchSession(stderr, target, pid, runtime.GOOS, livePatchProcess)
+	// The prompts go first: the file patch renames a new binary over the path the process maps.
+	promptErr := fixPrompts(stderr, target, pid)
+	return errors.Join(promptErr, patchSession(stderr, target, pid, runtime.GOOS, livePatchProcess))
 }
 
 // runningCLIPatched reports whether the state file records a patch for the

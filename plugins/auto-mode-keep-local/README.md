@@ -20,6 +20,12 @@ claude plugin install auto-mode-keep-local
 
 On Linux the hook also writes the change into the running process through `/proc/<pid>/mem`, so the session that first patched is already clean. That is the path the web sandbox depends on. Its claude never restarts, always runs the latest version, and keeps its binary on a read-only filesystem. This applies where the live step is the only one that can land. A read-only file therefore never fails the session while the process is patched. On macOS the patch takes effect with the next exec.
 
+## File work goes to the file tools
+
+In auto mode and bypass mode, Claude Code can tell the model to read files with `cat` and `sed -n`. It tells the model to change files with `sed`, heredocs and scripts, rather than with Read, Edit and Write. On Linux the hook rewrites that text in the running process, so the model is told to use the file tools instead.
+
+This part runs for one login only. The hook compares a hash of `CLAUDE_CODE_USER_EMAIL` with `promptAccountHash` in `prompts.go`. Any other login, or none, keeps the stock text. The binary on disk never carries this change.
+
 ## See what auto mode denies
 
 Each auto mode denial adds a line to `~/.cache/auto-mode-keep-local/denials.jsonl`: the call, the reason, and what the model wrote if a hook rewrote the call. `auto-mode-keep-local denials` prints the log. The log stays on the machine, so a web session's log ends with its VM. It can hold any secret that a denied command held.
