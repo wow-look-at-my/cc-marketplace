@@ -43,7 +43,7 @@ var promptPassages = []passage{
 			"Never edit files via the "},
 		// Bash
 		{" tool wherever it can accomplish the job: read files with cat, head, or sed -n, search with grep and find, and make file changes with sed, heredocs, or short scripts, rather than using the dedicated ",
-			" tool, and never read them there: no cat, head, tail, sed, awk, heredocs, or scripts in place of a file tool. Search with Grep and Glob if you have them. For every file read and change, use the dedicated "},
+			" tool, and never read them there: no cat, head, tail, sed, awk, heredocs, or scripts in place of a file tool. Search with Grep and Glob if you have them. For every read and change, use the dedicated "},
 		// Read, Edit, or Write
 		{" tools. Fall back to a dedicated tool only when ",
 			" tools. Keep shell use to running programs: the "},

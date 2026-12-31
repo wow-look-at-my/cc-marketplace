@@ -176,11 +176,14 @@ func TestPublishedCLISendsFixedPrompts(t *testing.T) {
 	}
 	for i, variant := range []string{"strict", "relaxed"} {
 		t.Run(variant, func(t *testing.T) {
-			first := promptPassages[i].fragments[0]
-			require.Contains(t, send(t, variant, false), first.want, "claude no longer sends the instruction")
-			got := send(t, variant, true)
-			require.NotContains(t, got, first.want)
-			require.Contains(t, got, first.give)
+			stock, got := send(t, variant, false), send(t, variant, true)
+			for _, f := range promptPassages[i].fragments {
+				require.Contains(t, stock, f.want, "claude no longer sends the instruction")
+				require.NotContains(t, got, f.want)
+				require.Contains(t, got, f.give)
+			}
+			_, rest, _ := strings.Cut(got, promptPassages[i].fragments[0].give)
+			t.Logf("sent: %s%.560s", promptPassages[i].fragments[0].give, rest)
 		})
 	}
 }
