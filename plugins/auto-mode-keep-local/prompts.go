@@ -62,7 +62,7 @@ var promptPassages = []passage{
 			" tools. For large renames, also use "},
 		// Edit or Write
 		{" when a shell edit would be fragile, such as exact or multi-line replacements, or sed/awk flags that differ between GNU and BSD/macOS.",
-			", not a sed loop. Builds, tests, and git commands stay in the shell, as do installs and servers."},
+			", not a sed loop. Builds, tests, and git commands stay in the shell, as do installs and dev servers."},
 	}},
 	{name: "artifact edits", fragments: []fragment{
 		{"For edits, avoid re-printing entire files: be efficient and use the Bash tool to precisely batch edits via your favorite tools.",
