@@ -6,10 +6,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -28,8 +30,10 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "no claude above the hook")
 			os.Exit(1)
 		}
-		if err := rewriteRunning(os.Stderr, path, pid); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+		// A runner that is not root lets only an ancestor write the memory of claude, so the test process does the rewrite.
+		resp, err := http.PostForm(os.Getenv(promptHookEnv), url.Values{"path": {path}, "pid": {strconv.Itoa(pid)}})
+		if err != nil || resp.StatusCode != http.StatusOK {
+			fmt.Fprintln(os.Stderr, "rewrite failed:", err)
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -137,8 +141,21 @@ func TestPublishedCLISendsFixedPrompts(t *testing.T) {
 
 	send := func(t *testing.T, variant string, hook bool) string {
 		var mu sync.Mutex
-		var bodies strings.Builder
+		var bodies, hookLog strings.Builder
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/rewrite" {
+				mu.Lock()
+				defer mu.Unlock()
+				pid, err := strconv.Atoi(r.FormValue("pid"))
+				if err == nil {
+					err = rewriteRunning(&hookLog, r.FormValue("path"), pid)
+				}
+				if err != nil {
+					fmt.Fprintln(&hookLog, err)
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			mu.Lock()
 			bodies.Write(body)
@@ -152,7 +169,7 @@ func TestPublishedCLISendsFixedPrompts(t *testing.T) {
 		settings := map[string]any{}
 		if hook {
 			settings["hooks"] = map[string]any{"SessionStart": []any{map[string]any{"hooks": []any{
-				map[string]any{"type": "command", "command": promptHookEnv + "=1 " + self},
+				map[string]any{"type": "command", "command": promptHookEnv + "=" + api.URL + "/rewrite " + self},
 			}}}}
 		}
 		b, err := json.Marshal(settings)
@@ -172,6 +189,10 @@ func TestPublishedCLISendsFixedPrompts(t *testing.T) {
 		t.Logf("claude: %s", out)
 		mu.Lock()
 		defer mu.Unlock()
+		t.Logf("hook: %s", hookLog.String())
+		if hook {
+			require.Contains(t, hookLog.String(), "rewrote", "the SessionStart hook did not rewrite the process")
+		}
 		return bodies.String()
 	}
 	for i, variant := range []string{"strict", "relaxed"} {
