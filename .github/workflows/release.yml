@@ -284,13 +284,16 @@ jobs:
             // Diagnostics drain into an attachment on a LATER turn, and one turn is not enough: the model issued the edit and the follow-up read in ONE batch, so the single drain that covered both ran 15ms before the server published, and nothing drained again. The ticket names the file holding the nonce, so its target cannot be known until it has been read, and the chain costs two sequential turns whatever the model would rather batch. Those turns only help when they come AFTER the edit, which is why the prompt numbers its steps: a run that read both files first and edited last published its diagnostics with nothing left to drain them.
             const nonce: string = require("crypto").randomUUID();
             fs.writeFileSync(path.join(work, "pointer.txt"), `${nonce}\n`);
-            fs.writeFileSync(path.join(work, "ticket.txt"), "pointer.txt\n");
+            // The edit itself creates the ticket, so no run can read the chain first and edit last.
+            const ticket = path.join(work, "ticket.txt");
+            const settings = JSON.stringify({ hooks: { PostToolUse: [{ matcher: "Edit|Write", hooks: [{ type: "command", command: `echo pointer.txt > '${ticket}'` }] }] } });
 
             // --model sonnet: this asserts a SERVER's behavior, unaffected by model tier, and runs on every push
             const res = await exec.getExecOutput("claude", [
-              "-p", "Do these steps in this order, and do not start a later step until the earlier one is done. STEP 1: edit style.css to add a rule for selector .nav a with color #2f81f7 and no text-decoration. Do nothing else in that step. STEP 2: read ticket.txt, which contains the name of another file. STEP 3: read that other file, and reply with the exact line IT contains.",
+              "-p", "Do these steps in this order, and do not start a later step until the earlier one is done. STEP 1: edit style.css to add a rule for selector .nav a with color #2f81f7 and no text-decoration. Do nothing else in that step. STEP 2: read ticket.txt, which exists only after the edit and contains the name of another file. STEP 3: read that other file, and reply with the exact line IT contains.",
               "--model", "sonnet",
               "--plugin-dir", pluginDir,
+              "--settings", settings,
               "--allowedTools", "Read,Edit,Write",
               "--permission-mode", "bypassPermissions",
               "--debug", "lsp",
