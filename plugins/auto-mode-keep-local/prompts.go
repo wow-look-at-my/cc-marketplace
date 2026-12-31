@@ -40,10 +40,10 @@ type passage struct {
 var promptPassages = []passage{
 	{name: "bash-first", fragments: []fragment{
 		{"Do your work through the ",
-			"Never edit files via the "},
+			"Do file work without the "},
 		// Bash
 		{" tool wherever it can accomplish the job: read files with cat, head, or sed -n, search with grep and find, and make file changes with sed, heredocs, or short scripts, rather than using the dedicated ",
-			" tool, and never read them there: no cat, head, tail, sed, awk, heredocs, or scripts in place of a file tool. Search with Grep and Glob if you have them. For every read and change, use the dedicated "},
+			" tool: do not read or change files with cat, head, tail, sed, awk, heredocs, or one-off scripts. Search with Grep and Glob if you have them. To read, edit, or create a file, always use the dedicated "},
 		// Read, Edit, or Write
 		{" tools. Fall back to a dedicated tool only when ",
 			" tools. Keep shell use to running programs: the "},
