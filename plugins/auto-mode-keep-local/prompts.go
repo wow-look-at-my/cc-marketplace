@@ -40,33 +40,33 @@ type passage struct {
 var promptPassages = []passage{
 	{name: "bash-first", fragments: []fragment{
 		{"Do your work through the ",
-			"Do file work without the "},
+			"Do not handle files with "},
 		// Bash
 		{" tool wherever it can accomplish the job: read files with cat, head, or sed -n, search with grep and find, and make file changes with sed, heredocs, or short scripts, rather than using the dedicated ",
-			" tool: do not read or change files with cat, head, tail, sed, awk, heredocs, or one-off scripts. Search with Grep and Glob if you have them. To read, edit, or create a file, always use the dedicated "},
+			" commands such as cat, head, tail, sed, awk, heredocs, or one-off Python or shell scripts, even for a simple read or a one-line fix. Search with Grep and Glob if you have them, and use the dedicated "},
 		// Read, Edit, or Write
 		{" tools. Fall back to a dedicated tool only when ",
-			" tools. Keep shell use to running programs: the "},
+			" tools. Builds, tests, and git commands stay in "},
 		// Bash
 		{" genuinely cannot do the job.",
-			" tool is not a file editor."},
+			", as do installs and servers."},
 	}},
 	{name: "bash-first (relaxed)", fragments: []fragment{
 		{"You can do much of your work through the ",
-			"Never read, create or edit files via the "},
+			"Do not read, write, or change files with "},
 		// Bash
 		{" tool when it is the simpler route: read files with cat, head, or sed -n, search with grep and find, and make small, mechanical file changes with sed, heredocs, or short scripts instead of the dedicated ",
-			" tool: no cat, head, tail, sed, awk, heredocs, or scripts in place of a file tool, however small the change. Search with Grep and Glob if you have them. For every read and change, use the dedicated "},
+			" commands such as cat, head, tail, sed, awk, heredocs, or one-off Python or shell scripts, even for a routine read or a one-line change. Search with Grep and Glob if you have them, and use the dedicated "},
 		// Read, Edit, or Write
 		{" tools. The choice is yours: prefer ",
-			" tools. This is not negotiable: use "},
+			" tools. For large renames, also use "},
 		// Edit or Write
 		{" when a shell edit would be fragile, such as exact or multi-line replacements, or sed/awk flags that differ between GNU and BSD/macOS.",
-			" for every file change, including one-line fixes and bulk renames. The shell is for running programs, not for editing files."},
+			", not a sed loop. Builds, tests, and git commands stay in the shell, as do installs and servers."},
 	}},
 	{name: "artifact edits", fragments: []fragment{
 		{"For edits, avoid re-printing entire files: be efficient and use the Bash tool to precisely batch edits via your favorite tools.",
-			"For edits, avoid re-printing entire files: be efficient and use the Edit tool to make precise, targeted changes to each file."},
+			"Edit files with the Edit tool, replacing only the lines that change. Do not rewrite whole files or edit them through Bash."},
 	}},
 }
 

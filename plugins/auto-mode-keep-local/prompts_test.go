@@ -55,7 +55,7 @@ func TestPromptReplacementsFit(t *testing.T) {
 	for _, p := range promptPassages {
 		for _, f := range p.fragments {
 			require.Len(t, f.padded(), len(f.want), "%s: %q", p.name, f.give)
-			require.Equal(t, strings.HasPrefix(f.want, " "), strings.HasPrefix(f.give, " "), "%q joins a tool name", f.give)
+			require.Equal(t, strings.HasPrefix(f.want, " "), strings.IndexAny(f.give, " ,") == 0, "%q joins a tool name", f.give)
 		}
 	}
 }
